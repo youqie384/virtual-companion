@@ -848,6 +848,12 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                "预测提前量 ${"%.0f".format(status.predictionRatio * 100)}% · " +
+                    "状态突变 ${status.predictionMutations} 次（近 7 天）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             status.devices.forEach { device ->
                 Text(
                     "设备 ${device.id} · ${device.presence} · ${device.formFactor}",

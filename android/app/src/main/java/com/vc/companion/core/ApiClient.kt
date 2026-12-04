@@ -165,6 +165,7 @@ class ApiClient(private val store: SettingsStore) {
         val budget = response.optJSONObject("budget") ?: JSONObject()
         val situations = response.optJSONArray("situations") ?: JSONArray()
         val stateJson = response.optJSONObject("state")
+        val prediction = response.optJSONObject("prediction_lead") ?: JSONObject()
         val state = stateJson?.let {
             MindStateView(
                 energy = it.optDouble("energy"),
@@ -191,6 +192,8 @@ class ApiClient(private val store: SettingsStore) {
             situationCount = situations.length(),
             mqttConnected = response.optBoolean("mqtt_connected"),
             featuresVersion = response.optString("features_version"),
+            predictionRatio = prediction.optDouble("ratio"),
+            predictionMutations = prediction.optInt("mutations"),
         )
     }
 

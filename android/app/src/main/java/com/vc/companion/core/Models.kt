@@ -65,6 +65,8 @@ data class StatusView(
     val situationCount: Int,
     val mqttConnected: Boolean,
     val featuresVersion: String,
+    val predictionRatio: Double = 0.0,
+    val predictionMutations: Int = 0,
 )
 
 data class EvaluationView(
