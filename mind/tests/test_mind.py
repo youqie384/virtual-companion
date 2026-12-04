@@ -6,7 +6,7 @@ import pytest
 
 from fastapi.testclient import TestClient
 
-from mind.app import discovery, pairing
+from mind.app import discovery, pairing, policy as policy_module
 from mind.app.api import create_app
 from mind.app.config import Settings
 from mind.app.db import hash_secret
@@ -355,7 +355,8 @@ async def _add_need(rt: Runtime, ts: int) -> None:
     )
 
 
-async def test_policy_logs_below_gate_decision(tmp_path):
+async def test_policy_logs_below_gate_decision(tmp_path, monkeypatch):
+    monkeypatch.setattr(policy_module, "EXPLORE_UNDER_GATE", 0.0)
     rt = await make_runtime(tmp_path)
     await register_device(rt)
     await rt.db.execute(
@@ -367,6 +368,23 @@ async def test_policy_logs_below_gate_decision(tmp_path):
     row = await rt.db.fetchone("SELECT * FROM policy_decisions ORDER BY ts_ms DESC LIMIT 1")
     assert row["proposed"] == 0
     assert row["reason"] == "below_gate"
+
+
+async def test_policy_explores_under_gate(tmp_path, monkeypatch):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    await rt.db.execute(
+        "INSERT INTO kv(k,v) VALUES ('eval_gate:acc_dev','0.9') ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+    )
+    monkeypatch.setattr(policy_module, "EXPLORE_UNDER_GATE", 1.0)
+    monkeypatch.setattr(policy_module.random, "random", lambda: 0.0)
+    state = {"z": {}, "ts_ms": now_ms(), "id": "st", "evidence": [],
+             "feature_version": rt.features.version, "availability": "open"}
+    intent = await rt.policy.decide(rt.account_id, "dev_test", "sit_default", state)
+    assert intent is not None
+    row = await rt.db.fetchone("SELECT * FROM policy_decisions ORDER BY ts_ms DESC LIMIT 1")
+    assert row["proposed"] == 1
+    assert row["reason"] == "explore_under_gate"
 
 
 async def test_evaluation_confusion_matrix(tmp_path):
