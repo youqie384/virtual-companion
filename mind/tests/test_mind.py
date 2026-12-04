@@ -10,6 +10,7 @@ from mind.app import discovery, pairing, policy as policy_module
 from mind.app.api import create_app
 from mind.app.config import Settings
 from mind.app.db import hash_secret
+from mind.app.dialogue import parse_extracted_memories
 from mind.app.metrics import prediction_lead
 from mind.app.timeparse import parse_due_ms
 from mind.app.dialogue import Dialogue
@@ -301,6 +302,40 @@ async def test_dialogue_remembers_explicit_request(tmp_path):
     assert len(memories) == 1
     assert "周六" in memories[0]["content"]
     await rt.dialogue.reply(rt.account_id, "记住我周六要交周报")
+    assert len(await rt.memory.list(rt.account_id)) == 1
+
+
+async def test_memory_vector_search_and_context(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await rt.memory.add(rt.account_id, "周六要交周报")
+    await rt.memory.add(rt.account_id, "我喜欢喝美式咖啡")
+    await rt.memory.add(rt.account_id, "下周一去上海出差")
+    results = await rt.memory.search(rt.account_id, "周报", limit=2)
+    assert results[0]["content"] == "周六要交周报"
+    context = await rt.dialogue._context(rt.account_id, "周报")
+    assert "周六要交周报" in context
+    assert "美式咖啡" not in context
+
+
+def test_parse_extracted_memories():
+    raw = '```json\n[{"kind":"preference","content":"喜欢喝美式咖啡"},{"kind":"bad","content":"x"}]\n```'
+    items = parse_extracted_memories(raw)
+    assert items == [{"kind": "preference", "content": "喜欢喝美式咖啡"}]
+    assert parse_extracted_memories("not json") == []
+
+
+async def test_llm_memory_extraction_stores_and_dedupes(tmp_path, monkeypatch):
+    rt = await make_runtime(tmp_path)
+
+    async def fake_extract(account_id: str, text: str):
+        return [{"kind": "preference", "content": "喜欢喝美式咖啡"}]
+
+    monkeypatch.setattr(rt.dialogue, "_llm_extract", fake_extract)
+    await rt.dialogue._extract_memories(rt.account_id, "我平时都喝美式")
+    memories = await rt.memory.list(rt.account_id)
+    assert len(memories) == 1
+    assert memories[0]["kind"] == "preference"
+    await rt.dialogue._extract_memories(rt.account_id, "我平时都喝美式")
     assert len(await rt.memory.list(rt.account_id)) == 1
 
 

@@ -38,6 +38,8 @@ class Settings:
     llm_api_key: str | None
     llm_model: str
     tz: str
+    llm_embed_model: str = "text-embedding-3-small"
+    llm_memory_extract: bool = True
     cors_origins: tuple[str, ...] = ()
     dev_token_file: Path | None = None
 
@@ -89,6 +91,8 @@ def load_settings(rotate_token: bool = False) -> Settings:
         llm_api_key=os.environ.get("MIND_LLM_API_KEY") or None,
         llm_model=_env("MIND_LLM_MODEL", "gpt-4o-mini"),
         tz=_env("MIND_TZ", "Asia/Shanghai"),
+        llm_embed_model=_env("MIND_LLM_EMBED_MODEL", "text-embedding-3-small"),
+        llm_memory_extract=_env("MIND_LLM_MEMORY_EXTRACT", "1") == "1",
         cors_origins=cors,
         dev_token_file=dev_token_file,
     )

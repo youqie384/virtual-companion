@@ -43,7 +43,7 @@ class Runtime:
         self.outbox = Outbox(self.db, self.bus)
         self.learning = Learning(self.db)
         self.dialogue = Dialogue(self.db, settings)
-        self.memory = MemoryStore(self.db)
+        self.memory = MemoryStore(self.db, settings)
         self.commitments = Commitments(self.db)
         self.evaluation = EvaluationEngine(self.db)
         self.ingest = Ingest(
@@ -62,6 +62,7 @@ class Runtime:
         )
         self.features.load_discovered(rows)
         await self.situations.ensure_default(self.account_id, self.features.version)
+        await self.memory.backfill_embeddings()
         self.bus.start(asyncio.get_running_loop())
         self._tasks = [
             asyncio.create_task(self._outbox_loop()),

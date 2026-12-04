@@ -4,22 +4,27 @@ import json
 
 from .audit import log
 from .db import Database
+from .embeddings import cosine, embed_text, pack, unpack
 from .ids import now_ms, ulid
 
 
 class MemoryStore:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, settings=None):
         self.db = db
+        self.settings = settings
 
     async def add(self, account_id: str, content: str, kind: str = "fact",
                   source_ids: list[str] | None = None,
                   commitment_id: str | None = None) -> str:
         memory_id = ulid()
+        embedding = None
+        if self.settings is not None:
+            embedding = pack(await embed_text(self.settings, content))
         await self.db.execute(
             "INSERT INTO memories(id, account_id, kind, content, source_ids_json, commitment_id,"
-            " created_at_ms) VALUES (?,?,?,?,?,?,?)",
+            " embedding, created_at_ms) VALUES (?,?,?,?,?,?,?,?)",
             (memory_id, account_id, kind, content[:2000], json.dumps(source_ids or []),
-             commitment_id, now_ms()),
+             commitment_id, embedding, now_ms()),
         )
         return memory_id
 
@@ -30,6 +35,54 @@ class MemoryStore:
             (account_id, limit),
         )
         return [dict(row) for row in rows]
+
+    async def backfill_embeddings(self, limit: int = 50) -> int:
+        """为历史记忆补向量；只处理缺失项，避免每次启动重复计算。"""
+        if self.settings is None:
+            return 0
+        rows = await self.db.fetchall(
+            "SELECT id, content FROM memories WHERE embedding IS NULL AND deleted_at_ms IS NULL"
+            " ORDER BY created_at_ms DESC LIMIT ?",
+            (limit,),
+        )
+        for row in rows:
+            vector = await embed_text(self.settings, row["content"])
+            await self.db.execute(
+                "UPDATE memories SET embedding=? WHERE id=?", (pack(vector), row["id"])
+            )
+        return len(rows)
+
+    async def search(self, account_id: str, query: str, limit: int = 12) -> list[dict]:
+        """按向量相似度取相关记忆；没有向量或查询为空时退回最近记忆。"""
+        query = (query or "").strip()
+        if not query or self.settings is None:
+            return await self.list(account_id, limit)
+        rows = await self.db.fetchall(
+            "SELECT id, kind, content, created_at_ms, embedding FROM memories"
+            " WHERE account_id=? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC LIMIT 500",
+            (account_id,),
+        )
+        query_vector = await embed_text(self.settings, query)
+        scored = []
+        for row in rows:
+            if not row["embedding"]:
+                continue
+            score = cosine(query_vector, unpack(row["embedding"]))
+            if score > 0:
+                scored.append((score, row))
+        if not scored:
+            return await self.list(account_id, limit)
+        scored.sort(key=lambda item: (-item[0], -item[1]["created_at_ms"]))
+        return [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "content": row["content"],
+                "created_at_ms": row["created_at_ms"],
+                "score": round(score, 4),
+            }
+            for score, row in scored[:limit]
+        ]
 
     async def delete(self, account_id: str, memory_id: str) -> bool:
         row = await self.db.fetchone("SELECT id FROM memories WHERE id=? AND account_id=?", (memory_id, account_id))
