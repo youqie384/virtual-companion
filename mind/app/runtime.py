@@ -7,6 +7,7 @@ import logging
 
 from . import pairing
 from .bus import MqttBus
+from .commitments import Commitments
 from .config import Settings
 from .db import Database
 from .dialogue import Dialogue
@@ -42,6 +43,7 @@ class Runtime:
         self.learning = Learning(self.db)
         self.dialogue = Dialogue(self.db, settings)
         self.memory = MemoryStore(self.db)
+        self.commitments = Commitments(self.db)
         self.evaluation = EvaluationEngine(self.db)
         self.ingest = Ingest(
             self.db, self.bus, self.registry, settings, self.after_events, self._after_feedback
@@ -65,6 +67,7 @@ class Runtime:
             asyncio.create_task(self._policy_loop()),
             asyncio.create_task(self._maintenance_loop()),
             asyncio.create_task(self._discovery_loop()),
+            asyncio.create_task(self._commitment_loop()),
         ]
         log.info("mind runtime started account=%s db=%s", self.account_id, self.settings.db_path)
 
@@ -154,6 +157,34 @@ class Runtime:
                 await self.run_policy_once()
             except Exception:
                 log.exception("policy tick failed")
+
+    async def _commitment_loop(self) -> None:
+        while not self._stopping:
+            try:
+                await self.run_due_commitments()
+            except Exception:
+                log.exception("commitment tick failed")
+            await asyncio.sleep(60)
+
+    async def run_due_commitments(self) -> int:
+        """到期承诺转为提醒 Intent；只在下发成功后标记，避免离线丢提醒或重复发送。"""
+        now = now_ms()
+        sent = 0
+        accounts = await self.db.fetchall("SELECT id FROM accounts WHERE status='active'")
+        for row in accounts:
+            account_id = row["id"]
+            for item in await self.commitments.due(account_id, now):
+                device_id = await self.routing.pick(account_id, None)
+                if not device_id:
+                    break
+                intent_id = await self.policy.create_reminder(
+                    account_id, device_id, item["id"], item["content"], at=now
+                )
+                await self.commitments.mark_notified(account_id, item["id"], intent_id, now)
+                sent += 1
+        if sent:
+            log.info("commitment reminders queued: %s", sent)
+        return sent
 
     async def run_policy_once(self) -> int:
         accounts = await self.db.fetchall("SELECT id FROM accounts WHERE status='active'")

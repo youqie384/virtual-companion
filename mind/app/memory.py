@@ -12,12 +12,14 @@ class MemoryStore:
         self.db = db
 
     async def add(self, account_id: str, content: str, kind: str = "fact",
-                  source_ids: list[str] | None = None) -> str:
+                  source_ids: list[str] | None = None,
+                  commitment_id: str | None = None) -> str:
         memory_id = ulid()
         await self.db.execute(
-            "INSERT INTO memories(id, account_id, kind, content, source_ids_json, created_at_ms)"
-            " VALUES (?,?,?,?,?,?)",
-            (memory_id, account_id, kind, content[:2000], json.dumps(source_ids or []), now_ms()),
+            "INSERT INTO memories(id, account_id, kind, content, source_ids_json, commitment_id,"
+            " created_at_ms) VALUES (?,?,?,?,?,?,?)",
+            (memory_id, account_id, kind, content[:2000], json.dumps(source_ids or []),
+             commitment_id, now_ms()),
         )
         return memory_id
 

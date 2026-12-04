@@ -166,6 +166,25 @@ class PolicyEngine:
         result = {"id": intent_id, "text": text, "kind": kind, "channel": channel, "tone": tone}
         return (result, "intent_created") if with_reason else result
 
+    async def create_reminder(self, account_id: str, device_id: str, commitment_id: str,
+                              content: str, at: int | None = None) -> str:
+        """用户明确要求的提醒：不走开口闸/预算，避免被策略静默。"""
+        ts = at or now_ms()
+        intent_id = ulid(ts)
+        text = f"提醒你：{content}"
+        await self.db.execute(
+            "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+            " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+            " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                intent_id, account_id, None, None, device_id, "NOTIFY", text, "gentle",
+                "notification", 8, ts + INTENT_TTL_MS, f"commitment:{commitment_id}", "[]",
+                "pending", ts, ts,
+            ),
+        )
+        await log(self.db, account_id, "commitment", "intent.create", "intent", intent_id)
+        return intent_id
+
     async def _log_decision(
         self,
         account_id: str,

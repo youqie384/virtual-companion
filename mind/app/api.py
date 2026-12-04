@@ -235,6 +235,16 @@ def create_app(runtime: Runtime) -> FastAPI:
     async def memories(ident: dict = Depends(identity)):
         return {"memories": await runtime.memory.list(ident["account_id"])}
 
+    @app.get("/api/v1/commitments")
+    async def commitments(ident: dict = Depends(identity)):
+        return {"commitments": await runtime.commitments.list(ident["account_id"])}
+
+    @app.post("/api/v1/commitments/{commitment_id}/complete")
+    async def complete_commitment(commitment_id: str, ident: dict = Depends(require_user)):
+        if not await runtime.commitments.complete(ident["account_id"], commitment_id):
+            raise HTTPException(404, "commitment not found")
+        return {"ok": True}
+
     @app.delete("/api/v1/memory/{memory_id}")
     async def delete_memory(memory_id: str, ident: dict = Depends(require_user)):
         if not await runtime.memory.delete(ident["account_id"], memory_id):

@@ -64,7 +64,10 @@ class Dialogue:
         return {"conversation_id": conv_id, "reply": answer}
 
     async def _remember_if_needed(self, account_id: str, text: str, conversation_id: str) -> None:
-        """用户显式要求记住时落一条记忆；同一句不重复写。"""
+        """用户显式要求记住/提醒时落记忆；提醒另建 commitment，memory 只存引用。"""
+        if "提醒我" in text:
+            await self._create_commitment(account_id, text, conversation_id)
+            return
         if not any(trigger in text for trigger in MEMORY_TRIGGERS):
             return
         content = text.strip()[:2000]
@@ -80,6 +83,31 @@ class Dialogue:
 
         await MemoryStore(self.db).add(account_id, content, source_ids=[conversation_id])
         await log(self.db, account_id, "system", "memory.create", "memory", conversation_id)
+
+    async def _create_commitment(self, account_id: str, text: str, conversation_id: str) -> None:
+        from .commitments import Commitments
+        from .memory import MemoryStore
+        from .timeparse import parse_due_ms
+
+        content = text.split("提醒我", 1)[1].strip(" ：:，,。") or text.strip()
+        content = content[:500]
+        if not content:
+            return
+        store = Commitments(self.db)
+        existing = await self.db.fetchone(
+            "SELECT 1 FROM commitments WHERE account_id=? AND content=? AND status='open'",
+            (account_id, content),
+        )
+        if existing:
+            return
+        account = await self.db.fetchone("SELECT tz FROM accounts WHERE id=?", (account_id,))
+        due_at_ms = parse_due_ms(text, account["tz"] if account else "Asia/Shanghai")
+        commitment_id = await store.create(account_id, content, due_at_ms)
+        await MemoryStore(self.db).add(
+            account_id, text.strip()[:2000], kind="commitment",
+            source_ids=[conversation_id], commitment_id=commitment_id,
+        )
+        await log(self.db, account_id, "system", "memory.create", "commitment", commitment_id)
 
     async def _context(self, account_id: str) -> str:
         trait = await self.db.fetchone("SELECT persona_json, style_json FROM trait_profiles WHERE account_id=?",

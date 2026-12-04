@@ -76,6 +76,25 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/memory/$memoryId").delete().build())
     }
 
+    suspend fun commitments(): List<CommitmentItem> = withContext(Dispatchers.IO) {
+        val response = execute(authRequest("/api/v1/commitments").get().build())
+        val array = response.optJSONArray("commitments") ?: JSONArray()
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            CommitmentItem(
+                id = item.optString("id"),
+                content = item.optString("content"),
+                dueAtMs = item.optLong("due_at_ms").takeIf { !item.isNull("due_at_ms") },
+                status = item.optString("status"),
+                createdAtMs = item.optLong("created_at_ms"),
+            )
+        }
+    }
+
+    suspend fun completeCommitment(commitmentId: String): Unit = withContext(Dispatchers.IO) {
+        execute(authRequest("/api/v1/commitments/$commitmentId/complete").post("{}".toRequestBody(jsonType)).build())
+    }
+
     suspend fun deleteAccount(): Unit = withContext(Dispatchers.IO) {
         execute(authRequest("/api/v1/account/delete").post("{}".toRequestBody(jsonType)).build())
     }

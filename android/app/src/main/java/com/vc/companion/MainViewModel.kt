@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vc.companion.core.ChatMessage
+import com.vc.companion.core.CommitmentItem
 import com.vc.companion.core.DiscoveryView
 import com.vc.companion.core.EvaluationView
 import com.vc.companion.core.MemoryItem
@@ -26,6 +27,7 @@ data class UiState(
     val discovery: DiscoveryView? = null,
     val evaluation: EvaluationView? = null,
     val memories: List<MemoryItem> = emptyList(),
+    val commitments: List<CommitmentItem> = emptyList(),
     val status: StatusView? = null,
     val chatting: Boolean = false,
 )
@@ -119,6 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val history = api.history()
                 val memories = runCatching { api.memories() }.getOrDefault(emptyList())
+                val commitments = runCatching { api.commitments() }.getOrDefault(emptyList())
                 val status = runCatching { api.status() }.getOrNull()
                 val discovery = runCatching { api.discovery() }.getOrNull()
                 val evaluation = runCatching { api.evaluation() }.getOrNull()
@@ -126,6 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     busy = false,
                     messages = history,
                     memories = memories,
+                    commitments = commitments,
                     status = status,
                     discovery = discovery,
                     evaluation = evaluation,
@@ -180,6 +184,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } catch (error: Exception) {
                 _state.value = _state.value.copy(message = error.message ?: "删除失败")
+            }
+        }
+    }
+
+    fun completeCommitment(commitmentId: String) {
+        viewModelScope.launch {
+            try {
+                api.completeCommitment(commitmentId)
+                _state.value = _state.value.copy(
+                    commitments = _state.value.commitments.filterNot { it.id == commitmentId },
+                    message = "已完成这条承诺",
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "更新失败")
             }
         }
     }

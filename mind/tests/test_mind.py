@@ -10,6 +10,7 @@ from mind.app import discovery, pairing, policy as policy_module
 from mind.app.api import create_app
 from mind.app.config import Settings
 from mind.app.db import hash_secret
+from mind.app.timeparse import parse_due_ms
 from mind.app.dialogue import Dialogue
 from mind.app.ids import now_ms, ulid
 from mind.app.memory import MemoryStore
@@ -300,6 +301,51 @@ async def test_dialogue_remembers_explicit_request(tmp_path):
     assert "周六" in memories[0]["content"]
     await rt.dialogue.reply(rt.account_id, "记住我周六要交周报")
     assert len(await rt.memory.list(rt.account_id)) == 1
+
+
+def test_parse_due_ms():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now = int(datetime(2026, 12, 4, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+    tomorrow = parse_due_ms("提醒我明天下午3点开会", "Asia/Shanghai", now)
+    assert datetime.fromtimestamp(tomorrow / 1000, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M") == (
+        "2026-12-05 15:00"
+    )
+    later = parse_due_ms("提醒我20分钟后喝水", "Asia/Shanghai", now)
+    assert later == now + 20 * 60 * 1000
+    clock = parse_due_ms("提醒我下午3:30", "Asia/Shanghai", now)
+    assert datetime.fromtimestamp(clock / 1000, ZoneInfo("Asia/Shanghai")).strftime("%H:%M") == "15:30"
+    assert parse_due_ms("提醒我明天交周报", "Asia/Shanghai", now) is None
+
+
+async def test_dialogue_creates_commitment(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await rt.dialogue.reply(rt.account_id, "提醒我明天下午3点开会")
+    rows = await rt.db.fetchall("SELECT * FROM commitments")
+    assert len(rows) == 1
+    assert rows[0]["status"] == "open"
+    assert rows[0]["due_at_ms"] is not None
+    memories = await rt.memory.list(rt.account_id)
+    assert memories[0]["kind"] == "commitment"
+    link = await rt.db.fetchone("SELECT commitment_id FROM memories WHERE account_id=?", (rt.account_id,))
+    assert link["commitment_id"] == rows[0]["id"]
+    await rt.dialogue.reply(rt.account_id, "提醒我明天下午3点开会")
+    assert len(await rt.db.fetchall("SELECT * FROM commitments")) == 1
+
+
+async def test_due_commitment_creates_reminder_once(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await _add_routing_device(rt, "dev_phone", "phone", ("notification",))
+    due = now_ms() - 60_000
+    commitment_id = await rt.commitments.create(rt.account_id, "交周报", due)
+    assert await rt.run_due_commitments() == 1
+    intent = await rt.db.fetchone("SELECT * FROM intents ORDER BY created_at_ms DESC LIMIT 1")
+    assert intent["text"].startswith("提醒你：")
+    saved = await rt.db.fetchone("SELECT * FROM commitments WHERE id=?", (commitment_id,))
+    assert saved["notified_at_ms"] is not None
+    assert saved["intent_id"] == intent["id"]
+    assert await rt.run_due_commitments() == 0
 
 
 async def test_memory_and_dialogue_fallback(tmp_path):
@@ -598,6 +644,14 @@ async def test_user_session_can_delete_memory(tmp_path):
     device_headers = {"Authorization": "Bearer device-token"}
     assert client.delete(f"/api/v1/memory/{memory_id}", headers=device_headers).status_code == 403
     assert client.get("/api/v1/memory", headers=device_headers).status_code == 200
+
+    commitment_id = await rt.commitments.create(rt.account_id, "交周报")
+    assert client.post(f"/api/v1/commitments/{commitment_id}/complete",
+                       headers=device_headers).status_code == 403
+    assert client.post(f"/api/v1/commitments/{commitment_id}/complete",
+                       headers=headers).status_code == 200
+    saved = await rt.db.fetchone("SELECT status FROM commitments WHERE id=?", (commitment_id,))
+    assert saved["status"] == "done"
 
 
 async def test_situations_and_policies_are_account_scoped(tmp_path):

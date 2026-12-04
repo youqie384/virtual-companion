@@ -9,6 +9,14 @@ data class MemoryItem(
     val createdAtMs: Long,
 )
 
+data class CommitmentItem(
+    val id: String,
+    val content: String,
+    val dueAtMs: Long?,
+    val status: String,
+    val createdAtMs: Long,
+)
+
 data class SignalView(
     val id: String,
     val signature: String,

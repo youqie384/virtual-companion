@@ -85,6 +85,7 @@ import com.vc.companion.AppGraph
 import com.vc.companion.MainViewModel
 import com.vc.companion.UiState
 import com.vc.companion.core.ChatMessage
+import com.vc.companion.core.CommitmentItem
 import com.vc.companion.core.DiscoveryView
 import com.vc.companion.core.EvaluationView
 import com.vc.companion.core.MemoryItem
@@ -436,20 +437,28 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        if (state.memories.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "还没有记忆。\n多聊几次，或完成入驻问卷后，这里会出现她记得的事。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.commitments.isNotEmpty()) {
+                item { SectionTitle("待办承诺") }
+                items(state.commitments, key = { "commitment:${it.id}" }) { commitment ->
+                    CommitmentCard(commitment, canComplete = canDelete,
+                        onComplete = { vm.completeCommitment(commitment.id) })
+                }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.memories, key = { it.id }) { memory ->
+            item { SectionTitle("记忆") }
+            if (state.memories.isEmpty()) {
+                item {
+                    Text(
+                        "还没有记忆。\n多聊几次，或完成入驻问卷后，这里会出现她记得的事。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(state.memories, key = { "memory:${it.id}" }) { memory ->
                     Card {
                         Row(
                             Modifier.fillMaxWidth().padding(12.dp),
@@ -497,6 +506,37 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
                 TextButton(onClick = { pendingDelete = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun CommitmentCard(item: CommitmentItem, canComplete: Boolean, onComplete: () -> Unit) {
+    val due = item.dueAtMs?.let {
+        DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+    } ?: "未定时间"
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(item.content, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "承诺 · $due",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (canComplete) {
+                TextButton(onClick = onComplete) { Text("完成") }
+            } else {
+                Text(
+                    "只读",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
