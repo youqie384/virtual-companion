@@ -292,6 +292,16 @@ async def test_pairing_flow(tmp_path):
     assert await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883) == {"status": "expired"}
 
 
+async def test_dialogue_remembers_explicit_request(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await rt.dialogue.reply(rt.account_id, "记住我周六要交周报")
+    memories = await rt.memory.list(rt.account_id)
+    assert len(memories) == 1
+    assert "周六" in memories[0]["content"]
+    await rt.dialogue.reply(rt.account_id, "记住我周六要交周报")
+    assert len(await rt.memory.list(rt.account_id)) == 1
+
+
 async def test_memory_and_dialogue_fallback(tmp_path):
     rt = await make_runtime(tmp_path)
     memory_id = await rt.memory.add(rt.account_id, "周六要交周报")

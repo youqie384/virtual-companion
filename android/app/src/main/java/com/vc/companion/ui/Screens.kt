@@ -417,6 +417,7 @@ private fun MessageBubble(message: ChatMessage) {
 @Composable
 private fun MemoryScreen(state: UiState, vm: MainViewModel) {
     var pendingDelete by remember { mutableStateOf<MemoryItem?>(null) }
+    val canDelete = !AppGraph.settings.userToken.isNullOrBlank()
 
     Column(
         Modifier.fillMaxSize().padding(16.dp),
@@ -428,6 +429,13 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (!canDelete) {
+            Text(
+                "当前是旧配对凭据，只能查看。重新配对后会获得用户会话，届时可删除单条记忆。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         if (state.memories.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
@@ -455,7 +463,15 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            TextButton(onClick = { pendingDelete = memory }) { Text("删除") }
+                            if (canDelete) {
+                                TextButton(onClick = { pendingDelete = memory }) { Text("删除") }
+                            } else {
+                                Text(
+                                    "只读",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
