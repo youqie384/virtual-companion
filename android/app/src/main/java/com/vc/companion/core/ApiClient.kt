@@ -76,6 +76,10 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/memory/$memoryId").delete().build())
     }
 
+    suspend fun deleteAccount(): Unit = withContext(Dispatchers.IO) {
+        execute(authRequest("/api/v1/account/delete").post("{}".toRequestBody(jsonType)).build())
+    }
+
     suspend fun onboarding(answers: Map<String, String>): Unit = withContext(Dispatchers.IO) {
         val objective = JSONObject()
         answers.forEach { (key, value) -> objective.put(key, value) }

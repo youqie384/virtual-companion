@@ -211,4 +211,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             deviceId = settings.deviceId,
         )
     }
+
+    fun deleteAccount() {
+        viewModelScope.launch {
+            try {
+                api.deleteAccount()
+                CompanionService.stop(getApplication())
+                settings.unpair()
+                _state.value = UiState(
+                    paired = false,
+                    onboardingDone = false,
+                    serverUrl = settings.serverUrl,
+                    deviceId = settings.deviceId,
+                    message = "账户已进入 30 天冷静期，期满后物理删除",
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "注销失败")
+            }
+        }
+    }
 }

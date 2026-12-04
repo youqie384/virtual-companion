@@ -704,6 +704,7 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     var probeTick by remember { mutableIntStateOf(0) }
+    var confirmDeleteAccount by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -820,6 +821,9 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
             OutlinedButton(onClick = { vm.refresh() }) { Text("刷新") }
         }
         OutlinedButton(onClick = { vm.unpair() }) { Text("解除配对") }
+        OutlinedButton(onClick = { confirmDeleteAccount = true }) {
+            Text("注销账户", color = MaterialTheme.colorScheme.error)
+        }
 
         Spacer(Modifier.height(8.dp))
         Text(
@@ -831,6 +835,28 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
             "模拟器能验证协议与功能；后台存活、耗电、弱网与 OEM 杀进程无法在此验证，已列入风险表。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    if (confirmDeleteAccount) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAccount = false },
+            title = { Text("注销账户？") },
+            text = {
+                Text(
+                    "账户会进入 30 天冷静期，期满后物理删除事件、处境、策略、记忆与评测数据。" +
+                        "本机将立即解除配对。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteAccount()
+                    confirmDeleteAccount = false
+                }) { Text("确认注销", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteAccount = false }) { Text("取消") }
+            },
         )
     }
 }
