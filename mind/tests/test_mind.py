@@ -129,6 +129,32 @@ async def test_manifest_registers_device_and_dedupe(tmp_path):
     assert rt.bus.acks()[-1].result == envelope_pb2.Ack.OK
 
 
+async def test_probe_config_event_writes_audit(tmp_path):
+    """MED-6：探针配置变更必须进 events 且写入审计链，不能因命名冲突静默丢失。"""
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    await rt.ingest.handle(
+        rt.account_id, "dev_test",
+        upstream(rt.account_id, "dev_test", "events", envelope_pb2.EventBatch(events=[
+            event("sys.probe_config", {
+                "probe": "audio",
+                "key": "probe.audio.enabled",
+                "value": "ignored_remote_enable",
+            }),
+        ])),
+    )
+    rows = await rt.db.fetchall(
+        "SELECT attrs_json FROM events WHERE type='sys.probe_config'"
+    )
+    assert len(rows) == 1
+    assert "ignored_remote_enable" in rows[0]["attrs_json"]
+    audit_rows = await rt.db.fetchall(
+        "SELECT target_id FROM audit_log WHERE action='probe.config'"
+    )
+    assert len(audit_rows) == 1
+    assert audit_rows[0]["target_id"] == "audio"
+
+
 async def test_backfill_never_triggers_policy(tmp_path):
     rt = await make_runtime(tmp_path)
     await register_device(rt)

@@ -8,7 +8,7 @@ import re
 import time
 from typing import Awaitable, Callable
 
-from .audit import log
+from .audit import log as audit
 from .bus import MqttBus
 from .db import Database
 from .ids import now_ms, ulid
@@ -199,7 +199,7 @@ class Ingest:
             await self._update_catalog(account_id, event, ts)
             if event.type == "sys.probe_config":
                 # MED-6：探针配置变更属于合规事件，进入审计链；内容仍留在事件表。
-                await log(self.db, account_id, "device", "probe.config", "probe",
+                await audit(self.db, account_id, "device", "probe.config", "probe",
                           dict(event.attrs).get("probe", "")[:64])
             inserted_types.append(event.type)
 
