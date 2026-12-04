@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from mind.app import discovery, pairing
+from mind.app.config import Settings
+from mind.app.dialogue import Dialogue
+from mind.app.ids import now_ms, ulid
+from mind.app.memory import MemoryStore
+from mind.app.proto.port.v1 import envelope_pb2
+from mind.app.runtime import Runtime
+
+
+class FakeBus:
+    connected = True
+
+    def __init__(self):
+        self.published = []
+
+    def publish_down(self, account_id, device_id, message, expiry_s=60):
+        self.published.append((account_id, device_id, message))
+        return True
+
+    def acks(self):
+        return [m.ack for _, _, m in self.published if m.WhichOneof("body") == "ack"]
+
+
+def settings(tmp_path) -> Settings:
+    return Settings(
+        db_path=tmp_path / "test.db",
+        mqtt_host="127.0.0.1",
+        mqtt_port=1883,
+        mqtt_use_tls=False,
+        mqtt_username=None,
+        mqtt_password=None,
+        api_host="127.0.0.1",
+        api_port=8000,
+        dev_token="dev-user-token",
+        public_host="10.0.2.2",
+        policy_interval_s=300,
+        outbox_interval_s=2,
+        llm_base_url=None,
+        llm_api_key=None,
+        llm_model="test",
+        tz="Asia/Shanghai",
+    )
+
+
+async def make_runtime(tmp_path) -> Runtime:
+    rt = Runtime(settings(tmp_path))
+    await rt.db.init()
+    rt.account_id = await pairing.ensure_dev_account(rt.db, "Asia/Shanghai")
+    await rt.situations.ensure_default(rt.account_id, rt.features.version)
+    rt.bus = FakeBus()
+    rt.ingest.bus = rt.bus
+    rt.outbox.bus = rt.bus
+    return rt
+
+
+def upstream(account_id: str, device_id: str, body_field: str, body, msg_id: str | None = None) -> bytes:
+    message = envelope_pb2.Upstream(
+        msg_id=msg_id or ulid(),
+        account_id=account_id,
+        device_id=device_id,
+        sent_at_ms=now_ms(),
+        schema_version=1,
+        **{body_field: body},
+    )
+    return message.SerializeToString()
+
+
+def manifest_body() -> envelope_pb2.CapabilityManifest:
+    return envelope_pb2.CapabilityManifest(
+        form_factor="phone",
+        fw_version="test",
+        sensors=[envelope_pb2.SensorCapability(capability="usage.app")],
+        actuators=[envelope_pb2.ActuatorCapability(capability="notification")],
+    )
+
+
+def event(event_type: str, attrs: dict | None = None, ts_ms: int | None = None) -> envelope_pb2.Event:
+    return envelope_pb2.Event(
+        event_id=ulid(),
+        ts_ms=ts_ms or now_ms(),
+        type=event_type,
+        attrs={k: str(v) for k, v in (attrs or {}).items()},
+        confidence=0.9,
+    )
+
+
+async def register_device(rt: Runtime, device_id: str = "dev_test") -> str:
+    await rt.ingest.handle(rt.account_id, device_id,
+                           upstream(rt.account_id, device_id, "manifest", manifest_body()))
+    await rt.ingest.handle(
+        rt.account_id, device_id,
+        upstream(rt.account_id, device_id, "heartbeat", envelope_pb2.Heartbeat(
+            device_monotonic_ms=1, device_wall_ms=now_ms(), battery_pct=70, queue_depth=0)),
+    )
+    await rt.registry.set_presence(rt.account_id, device_id, "online")
+    return device_id
+
+
+async def test_manifest_registers_device_and_dedupe(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    device = await rt.db.fetchone("SELECT * FROM devices WHERE id=?", ("dev_test",))
+    assert device is not None
+    assert device["clock_confident"] == 1
+    caps = await rt.db.fetchall("SELECT capability FROM capabilities WHERE device_id=?", ("dev_test",))
+    assert {row["capability"] for row in caps} == {"usage.app", "notification"}
+
+    msg_id = ulid()
+    payload = upstream(rt.account_id, "dev_test", "events",
+                       envelope_pb2.EventBatch(events=[event("usage.app", {"pkg": "a", "fg_ms": 1})]), msg_id)
+    await rt.ingest.handle(rt.account_id, "dev_test", payload)
+    await rt.ingest.handle(rt.account_id, "dev_test", payload)
+    rows = await rt.db.fetchall("SELECT * FROM events WHERE account_id=?", (rt.account_id,))
+    assert len(rows) == 1
+    assert len(rt.bus.acks()) == 4  # manifest + heartbeat + 两条事件回执
+    assert rt.bus.acks()[-1].result == envelope_pb2.Ack.OK
+
+
+async def test_backfill_never_triggers_policy(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    old = now_ms() - 2 * 3600 * 1000
+    await rt.ingest.handle(
+        rt.account_id, "dev_test",
+        upstream(rt.account_id, "dev_test", "events",
+                 envelope_pb2.EventBatch(events=[event("usage.app", {"pkg": "x", "fg_ms": 1000}, ts_ms=old)])),
+    )
+    backfill = await rt.db.fetchone("SELECT path FROM events ORDER BY ts_ms LIMIT 1")
+    assert backfill["path"] == "backfill"
+    intents = await rt.db.fetchall("SELECT * FROM intents")
+    assert intents == []
+
+
+async def test_realtime_event_and_state(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    await rt.ingest.handle(
+        rt.account_id, "dev_test",
+        upstream(rt.account_id, "dev_test", "events", envelope_pb2.EventBatch(events=[
+            event("power.battery", {"pct": 40, "charging": "false"}),
+            event("sys.screen", {"on": "true"}),
+            event("usage.app", {"pkg": "com.a", "fg_ms": 60000}),
+            event("motion.activity", {"activity": "still"}),
+        ])),
+    )
+    state = await rt.world.latest_state(rt.account_id)
+    assert state is not None
+    assert state["feature_version"] == rt.features.version
+    assert 0 <= state["energy"] <= 1
+    assert state["evidence"]
+    realtime = await rt.db.fetchone("SELECT COUNT(*) AS c FROM events WHERE path='realtime'")
+    assert realtime["c"] == 4
+
+
+async def test_situation_drift_creates_new_cluster(tmp_path):
+    rt = await make_runtime(tmp_path)
+    base = {"z": {"battery_pct": 0.0, "time_of_day": 0.0}, "ts_ms": now_ms(),
+            "feature_version": rt.features.version, "evidence": []}
+    sid = await rt.situations.assign(rt.account_id, base)
+    assert sid == "sit_default"
+    far = {"z": {"battery_pct": 3.0, "time_of_day": 3.0}, "ts_ms": now_ms(),
+           "feature_version": rt.features.version, "evidence": []}
+    ids = [await rt.situations.assign(rt.account_id, far) for _ in range(3)]
+    assert ids[-1] != "sit_default"
+    rows = await rt.db.fetchall("SELECT id FROM situations WHERE account_id=?", (rt.account_id,))
+    assert len(rows) == 2
+
+
+async def _make_situation(rt: Runtime, sid: str) -> None:
+    await rt.db.execute(
+        "INSERT INTO situations(id, account_id, centroid_json, weight, sample_count, first_seen_ms,"
+        " feature_version) VALUES (?,?, '{}', 0.6, 0, ?, ?)",
+        (sid, rt.account_id, now_ms(), rt.features.version),
+    )
+    await rt.situations._ensure_policy(sid, rt.account_id)
+
+
+async def test_budget_caps(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    state = {"z": {"battery_pct": 0.0}, "ts_ms": now_ms(), "id": "st", "evidence": [],
+             "feature_version": rt.features.version}
+    for index in range(6):
+        sid = f"sit_b{index}"
+        await _make_situation(rt, sid)
+        intent = await rt.policy.create_intent(rt.account_id, "dev_test", sid, state)
+        assert intent is not None
+    await _make_situation(rt, "sit_b6")
+    assert await rt.policy.create_intent(rt.account_id, "dev_test", "sit_b6", state) is None
+    budget = await rt.policy.budget(rt.account_id)
+    assert budget["global_used"] == 6
+
+
+async def test_complained_silences_and_reduces_weight(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    state = {"z": {}, "ts_ms": now_ms(), "id": "st", "evidence": [], "feature_version": rt.features.version}
+    intent = await rt.policy.create_intent(rt.account_id, "dev_test", "sit_default", state)
+    policy_before = await rt.db.fetchone("SELECT weight FROM policies WHERE situation_id='sit_default'")
+    await rt.ingest.handle(
+        rt.account_id, "dev_test",
+        upstream(rt.account_id, "dev_test", "feedback", envelope_pb2.Feedback(
+            intent_id=intent["id"], device_id="dev_test",
+            reaction=envelope_pb2.Feedback.COMPLAINED, latency_ms=800)),
+    )
+    policy = await rt.db.fetchone("SELECT * FROM policies WHERE situation_id='sit_default'")
+    assert policy["silence_until_ms"] > now_ms()
+    assert policy["weight"] <= policy_before["weight"]
+    feedback = await rt.db.fetchall("SELECT * FROM feedback")
+    assert len(feedback) == 1
+    again = await rt.policy.create_intent(rt.account_id, "dev_test", "sit_default", state)
+    assert again is None
+
+
+async def test_discovery_requires_holdout_and_caps(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    day = 86400 * 1000
+    total = 0
+    for day_index in range(14):
+        for slot in range(10):
+            created = now - (14 - day_index) * day + slot * 3600 * 1000
+            intent_id = ulid(created)
+            situation_id = f"sit_d{day_index}"
+            if slot == 0:
+                await _make_situation(rt, situation_id)
+            await rt.db.execute(
+                "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+                " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+                " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (intent_id, rt.account_id, situation_id, None, "dev_test", "NOTIFY", "t", "gentle",
+                 "notification", 5, created + 600000, intent_id, "[]", "acked", created, created),
+            )
+            exposed = slot % 2 == 0
+            if exposed:
+                await rt.db.execute(
+                    "INSERT INTO events(id, account_id, device_id, ts_ms, type, attrs_json, confidence,"
+                    " local_ctx, path, ingested_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (ulid(created - 600000), rt.account_id, "dev_test", created - 600000,
+                     "sys.screen_off", "{}", 1.0, "", "realtime", created - 600000),
+                )
+            replied = exposed and (day_index % 10 != 9)
+            await rt.db.execute(
+                "INSERT INTO feedback(id, account_id, intent_id, device_id, reaction, latency_ms, note, ts_ms)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (ulid(created), rt.account_id, intent_id, "dev_test",
+                 2 if replied else 0, 1000, "", created + 2000),
+            )
+            total += 1
+    await rt.db.execute(
+        "INSERT INTO event_catalog(account_id, type, first_seen_ms, last_seen_ms, count, stats_json)"
+        " VALUES (?,?,?,?,?,?) ON CONFLICT(account_id, type) DO NOTHING",
+        (rt.account_id, "sys.screen_off", now - 14 * day, now, total, "{}"),
+    )
+    results = await rt.run_discovery_now()
+    signals = await rt.db.fetchall("SELECT * FROM signal_weights WHERE account_id=?", (rt.account_id,))
+    assert results
+    assert signals
+    assert all(row["weight"] <= 0.2 + 1e-6 for row in signals)
+    total_weight = sum(row["weight"] for row in signals)
+    assert total_weight <= 0.4 + 1e-6
+    assert rt.features.version != "fv:" + ""
+    assert any(extractor.id.startswith("discovered.") for extractor in rt.features.all())
+
+
+async def test_pairing_flow(tmp_path):
+    rt = await make_runtime(tmp_path)
+    session = await pairing.create_session(rt.db, rt.account_id)
+    claim = await pairing.claim(rt.db, session.token, "dev_pair", "phone", "1.0")
+    assert claim["status"] == "pending"
+    poll = await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883)
+    assert poll["status"] == "pending"
+    assert await pairing.confirm(rt.db, session.id, rt.account_id)
+    poll = await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883)
+    assert poll["status"] == "paired"
+    assert poll["credential"]
+    info = await pairing.verify_device_token(rt.db, poll["credential"])
+    assert info["account_id"] == rt.account_id
+    assert await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883) == {"status": "expired"}
+
+
+async def test_memory_and_dialogue_fallback(tmp_path):
+    rt = await make_runtime(tmp_path)
+    memory_id = await rt.memory.add(rt.account_id, "周六要交周报")
+    assert len(await rt.memory.list(rt.account_id)) == 1
+    assert await rt.memory.delete(rt.account_id, memory_id)
+    assert await rt.memory.list(rt.account_id) == []
+    dialogue = Dialogue(rt.db, rt.settings)
+    result = await dialogue.reply(rt.account_id, "你好")
+    assert "在的" in result["reply"]
+    history = await dialogue.history(rt.account_id)
+    assert len(history) == 2
+
+
+async def _add_proposal(rt: Runtime, ts: int, reaction: int, situation_id: str = "sit_default") -> str:
+    decision_id = ulid(ts)
+    intent_id = ulid(ts + 1)
+    await rt.db.execute(
+        "INSERT INTO policy_decisions(id, account_id, ts_ms, situation_id, state_id, device_id, proposed,"
+        " reason, score, availability, intent_id) VALUES (?,?,?,?,?,?,1,'intent_created',0.6,'open',?)",
+        (decision_id, rt.account_id, ts, situation_id, "st", "dev_test", intent_id),
+    )
+    await rt.db.execute(
+        "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone, channel,"
+        " priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms, scheduled_at_ms)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (intent_id, rt.account_id, situation_id, "st", "dev_test", "NOTIFY", "测试提案", "gentle",
+         "notification", 5, ts + 600000, intent_id, "[]", "acked", ts, ts),
+    )
+    await rt.db.execute(
+        "INSERT INTO feedback(id, account_id, intent_id, device_id, reaction, latency_ms, note, ts_ms)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (ulid(ts + 2), rt.account_id, intent_id, "dev_test", reaction, 1000, "", ts + 2000),
+    )
+    return intent_id
+
+
+async def _add_silent(rt: Runtime, ts: int, reason: str = "below_gate") -> str:
+    decision_id = ulid(ts)
+    await rt.db.execute(
+        "INSERT INTO policy_decisions(id, account_id, ts_ms, situation_id, state_id, device_id, proposed,"
+        " reason, score, availability) VALUES (?,?,?,?,?,?,0,?,0.1,'open')",
+        (decision_id, rt.account_id, ts, "sit_default", "st", "dev_test", reason),
+    )
+    return decision_id
+
+
+async def _add_need(rt: Runtime, ts: int) -> None:
+    await rt.db.execute(
+        "INSERT INTO messages(id, conversation_id, account_id, role, content, ts_ms) VALUES (?,?,?,?,?,?)",
+        (ulid(ts), "conv_test", rt.account_id, "user", "帮我看看明天的安排", ts),
+    )
+
+
+async def test_policy_logs_below_gate_decision(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    await rt.db.execute(
+        "INSERT INTO kv(k,v) VALUES ('eval_gate:acc_dev','0.9') ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+    )
+    state = {"z": {}, "ts_ms": now_ms(), "id": "st", "evidence": [],
+             "feature_version": rt.features.version, "availability": "open"}
+    assert await rt.policy.decide(rt.account_id, "dev_test", "sit_default", state) is None
+    row = await rt.db.fetchone("SELECT * FROM policy_decisions ORDER BY ts_ms DESC LIMIT 1")
+    assert row["proposed"] == 0
+    assert row["reason"] == "below_gate"
+
+
+async def test_evaluation_confusion_matrix(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    for index in range(3):
+        await _add_proposal(rt, now - 3600_000 + index * 1000, 2)
+    await _add_proposal(rt, now - 3600_000 + 5000, 3)
+
+    silent_ts = now - 1800_000
+    await _add_silent(rt, silent_ts)
+    await _add_silent(rt, silent_ts + 60_000)
+    await _add_silent(rt, silent_ts + 120_000)
+    await _add_need(rt, silent_ts + 5 * 60 * 1000)  # 只归因给最近一次静默决策
+
+    result = await rt.evaluation.run(rt.account_id)
+    assert (result["cd"], result["fa"], result["mn"], result["nr"]) == (3, 1, 1, 2)
+    assert result["precision"] == pytest.approx(0.75)
+    assert result["recall"] == pytest.approx(0.75)
+    assert result["f1"] == pytest.approx(0.75)
+    assert result["gate_before"] == result["gate_after"]
+
+
+async def test_evaluation_raises_gate_on_false_alarms(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    await _add_proposal(rt, now - 3600_000, 2)
+    for index in range(7):
+        await _add_proposal(rt, now - 3500_000 + index * 1000, 3)
+    result = await rt.evaluation.run(rt.account_id)
+    assert result["precision"] < 0.3
+    assert result["gate_after"] == pytest.approx(0.40)
+    gate = await rt.evaluation.gate(rt.account_id)
+    assert gate == pytest.approx(0.40)
+    runs = await rt.evaluation.history(rt.account_id)
+    assert runs and runs[0]["details"]["gate_reason"] == "low_precision"
+
+
+async def test_evaluation_lowers_gate_on_missed_needs(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    for index in range(8):
+        await _add_proposal(rt, now - 7200_000 + index * 1000, 2)
+    for index in range(10):
+        silent_ts = now - 4 * 3600_000 + index * 20 * 60_000
+        await _add_silent(rt, silent_ts)
+        await _add_need(rt, silent_ts + 5 * 60 * 1000)
+    result = await rt.evaluation.run(rt.account_id)
+    assert result["recall"] < 0.5
+    assert result["precision"] == pytest.approx(1.0)
+    assert result["gate_after"] == pytest.approx(0.25)
+
+
+async def test_evaluation_ignores_budget_silence(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    await _add_silent(rt, now - 600_000, reason="budget_cap")
+    await _add_need(rt, now - 300_000)
+    result = await rt.evaluation.run(rt.account_id)
+    assert result["mn"] == 0
+    assert result["nr"] == 0

@@ -1,0 +1,21 @@
+# toolchain / local runtime
+.toolchain/
+.venv/
+data/
+*.log
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# generated screenshots
+.screenshots/.tmp/

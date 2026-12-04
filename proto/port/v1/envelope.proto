@@ -1,0 +1,145 @@
+// port.v1 —— 心智与身体之间的唯一耦合面。
+// 修改规则：删除字段必须同时 reserved 字段号与字段名，永不复用。
+syntax = "proto3";
+
+package port.v1;
+
+option java_package = "com.vc.companion.port.v1";
+option java_multiple_files = true;
+option java_outer_classname = "PortProto";
+option optimize_for = LITE_RUNTIME;
+
+message Upstream {
+  string msg_id         = 1;  // ULID，幂等去重键
+  string account_id     = 2;
+  string device_id      = 3;
+  uint64 sent_at_ms     = 4;  // 发送时刻，仅排障与去重，不参与融合
+  uint32 schema_version = 5;
+  oneof body {
+    CapabilityManifest manifest  = 10;
+    EventBatch         events    = 11;
+    Feedback           feedback  = 12;
+    Heartbeat          heartbeat = 13;
+  }
+}
+
+message Downstream {
+  string msg_id         = 1;
+  string account_id     = 2;
+  string device_id      = 3;
+  uint64 sent_at_ms     = 4;
+  uint32 schema_version = 5;
+  oneof body {
+    Intent            intent   = 10;
+    ConfigUpdate      config   = 11;
+    CapabilityRequest request  = 12;
+    TimeSync          time_sync = 13;
+    Ack               ack      = 14;
+  }
+}
+
+message CapabilityManifest {
+  string form_factor      = 1;  // phone | desktop | wearable | vehicle | custom
+  string fw_version       = 2;
+  repeated SensorCapability   sensors   = 3;
+  repeated ActuatorCapability actuators = 4;
+  PresencePolicy presence = 5;
+}
+
+message SensorCapability {
+  string capability = 1;  // 见 3.5 的统一命名空间
+  uint32 sample_hz  = 2;  // 0 表示事件驱动
+  bool on_device_model = 3;
+}
+
+message ActuatorCapability {
+  string capability   = 1;  // speech.tts | display.text | haptic | led | widget | notification
+  uint32 max_len      = 2;
+  bool interruptible  = 3;
+}
+
+message PresencePolicy {
+  enum Mode { ALWAYS_ON = 0; FOREGROUND_ONLY = 1; SCHEDULED = 2; }
+  Mode mode = 1;
+  repeated uint32 active_hours = 2;
+  uint32 battery_floor_pct = 3;
+  uint32 duty_cycle_pct = 4;
+}
+
+message EventBatch {
+  repeated Event events = 1;
+}
+
+message Event {
+  string event_id    = 1;
+  uint64 ts_ms       = 2;  // 事件发生时刻，已用 offset 校正，融合基准
+  uint64 duration_ms = 3;
+  string type        = 4;  // 开放命名空间，见 3.5
+  map<string,string> attrs = 5;
+  float  confidence  = 6;
+  string local_ctx   = 7;  // 仅作聚类输入特征，不参与处境判定
+}
+
+message Feedback {
+  string intent_id = 1;
+  string device_id = 2;      // 显式携带，服务端校验归属
+  enum Reaction {
+    IGNORED = 0; OPENED = 1; REPLIED = 2; DISMISSED = 3; COMPLAINED = 4;
+  }
+  Reaction reaction = 3;
+  uint32 latency_ms = 4;
+  string note = 5;
+}
+
+message Heartbeat {
+  uint64 device_monotonic_ms = 1;
+  uint64 device_wall_ms = 2;
+  uint32 battery_pct = 3;
+  uint32 queue_depth = 4;
+}
+
+message Intent {
+  IntentKind kind   = 1;
+  string text       = 2;
+  string tone       = 3;
+  uint32 priority   = 4;
+  uint64 expires_at_ms = 5;   // 绝对时间，服务端基准
+  repeated string required_caps = 6;
+  string dedupe_key = 7;      // 跨重试幂等键
+  string situation_id = 8;
+  string state_id = 9;        // 可解释链：Intent → state → evidence
+  repeated string evidence = 10;
+
+  enum IntentKind {
+    SPEAK = 0; NOTIFY = 1; ASK = 2; ACT = 3; HINT = 4;
+  }
+}
+
+message ConfigUpdate {
+  map<string,string> kv = 1;  // 例：kv["report_interval_ms"]="30000"
+}
+
+message CapabilityRequest {
+  string reason = 1;
+  repeated string capabilities = 2;
+  uint64 expires_at_ms = 3;
+}
+
+message TimeSync {
+  uint64 server_wall_ms = 1;
+  uint64 echo_device_monotonic_ms = 2;
+  int64  offset_ms = 3;
+}
+
+// QoS 1 的 PUBACK 只表示 broker 已收，不代表 ingest 接受。
+message Ack {
+  string ack_msg_id = 1;  // 对应的 Upstream.msg_id
+  Result result = 2;
+  string reason = 3;
+
+  enum Result {
+    OK = 0;         // 已落库，设备可淘汰缓冲条目
+    REJECTED = 1;   // 校验失败，重发无意义
+    THROTTLED = 2;  // 限流，指数退避重发
+  }
+}

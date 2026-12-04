@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">她</string>
+    <string name="channel_companion">她想说的话</string>
+    <string name="channel_service">连接状态</string>
+    <string name="service_running">心智已连接</string>
+</resources>

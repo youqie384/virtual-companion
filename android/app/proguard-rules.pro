@@ -1,0 +1,2 @@
+-keep class com.vc.companion.port.v1.** { *; }
+-dontwarn com.hivemq.**

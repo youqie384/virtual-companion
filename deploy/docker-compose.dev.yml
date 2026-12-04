@@ -1,0 +1,9 @@
+services:
+  mosquitto:
+    build:
+      context: .
+      dockerfile: Dockerfile.mosquitto
+    image: vc-mosquitto:dev
+    container_name: vc-mosquitto
+    network_mode: host
+    restart: unless-stopped

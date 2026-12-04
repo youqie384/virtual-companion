@@ -1,0 +1,206 @@
+package com.vc.companion
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.vc.companion.core.ChatMessage
+import com.vc.companion.core.DiscoveryView
+import com.vc.companion.core.EvaluationView
+import com.vc.companion.core.StatusView
+import com.vc.companion.service.CompanionService
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class UiState(
+    val paired: Boolean,
+    val onboardingDone: Boolean,
+    val serverUrl: String,
+    val deviceId: String,
+    val busy: Boolean = false,
+    val pairingStatus: String? = null,
+    val message: String? = null,
+    val messages: List<ChatMessage> = emptyList(),
+    val discovery: DiscoveryView? = null,
+    val evaluation: EvaluationView? = null,
+    val status: StatusView? = null,
+    val chatting: Boolean = false,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settings = AppGraph.settings
+    private val api = AppGraph.api
+
+    private val _state = MutableStateFlow(
+        UiState(
+            paired = settings.paired,
+            onboardingDone = settings.onboardingDone,
+            serverUrl = settings.serverUrl,
+            deviceId = settings.deviceId,
+        )
+    )
+    val state = _state.asStateFlow()
+
+    init {
+        if (settings.paired) refresh()
+    }
+
+    fun setServerUrl(url: String) {
+        settings.serverUrl = url
+        _state.value = _state.value.copy(serverUrl = url)
+    }
+
+    fun consumeMessage() {
+        _state.value = _state.value.copy(message = null)
+    }
+
+    fun pair(token: String) {
+        if (token.isBlank()) {
+            _state.value = _state.value.copy(message = "先填入电脑上生成的配对令牌")
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, pairingStatus = "正在提交配对…", message = null)
+            try {
+                val claim = api.claimPairing(token)
+                val pollToken = claim.optString("poll_token")
+                if (pollToken.isBlank()) throw IllegalStateException("服务端没有返回轮询令牌")
+                var attempts = 0
+                while (attempts < 90) {
+                    attempts++
+                    val result = api.pollPairing(pollToken)
+                    when (result.optString("status")) {
+                        "pending" -> {
+                            _state.value = _state.value.copy(pairingStatus = "等待电脑上确认…（$attempts）")
+                            delay(2000)
+                        }
+                        "paired" -> {
+                            settings.savePairing(
+                                accountId = result.optString("account_id"),
+                                credential = result.optString("credential"),
+                                hmacKeyB64 = result.optString("hmac_key_b64").takeIf { it.isNotBlank() },
+                                mqttHost = result.optString("mqtt_host", "10.0.2.2"),
+                                mqttPort = result.optInt("mqtt_port", 1883),
+                            )
+                            settings.onboardingDone = false
+                            _state.value = _state.value.copy(
+                                paired = true,
+                                onboardingDone = false,
+                                busy = false,
+                                pairingStatus = null,
+                                message = "配对成功",
+                            )
+                            CompanionService.start(getApplication())
+                            refresh()
+                            return@launch
+                        }
+                        else -> throw IllegalStateException("配对已过期，请重新生成")
+                    }
+                }
+                throw IllegalStateException("等待确认超时，请重新配对")
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    pairingStatus = null,
+                    message = error.message ?: "配对失败",
+                )
+            }
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            try {
+                val history = api.history()
+                val status = runCatching { api.status() }.getOrNull()
+                val discovery = runCatching { api.discovery() }.getOrNull()
+                val evaluation = runCatching { api.evaluation() }.getOrNull()
+                _state.value = _state.value.copy(
+                    busy = false,
+                    messages = history,
+                    status = status,
+                    discovery = discovery,
+                    evaluation = evaluation,
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(busy = false, message = error.message ?: "刷新失败")
+            }
+        }
+    }
+
+    fun sendMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _state.value.chatting) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                chatting = true,
+                messages = _state.value.messages + ChatMessage("user", trimmed, System.currentTimeMillis()),
+            )
+            try {
+                api.chat(trimmed)
+                _state.value = _state.value.copy(chatting = false, messages = api.history())
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    chatting = false,
+                    message = error.message ?: "发送失败",
+                )
+            }
+        }
+    }
+
+    fun completeOnboarding(answers: Map<String, String>) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            try {
+                api.onboarding(answers)
+                settings.onboardingDone = true
+                _state.value = _state.value.copy(onboardingDone = true, busy = false, message = "画像已建立")
+                refresh()
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(busy = false, message = error.message ?: "保存失败")
+            }
+        }
+    }
+
+    fun triggerIntent() {
+        viewModelScope.launch {
+            try {
+                val text = api.triggerIntent()
+                _state.value = _state.value.copy(message = "已生成：${text.take(40)}")
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "生成失败")
+            }
+        }
+    }
+
+    fun renameSituation(situationId: String, label: String) {
+        viewModelScope.launch {
+            runCatching { api.renameSituation(situationId, label) }
+            refresh()
+        }
+    }
+
+    fun startService() {
+        CompanionService.start(getApplication())
+        _state.value = _state.value.copy(message = "已请求启动前台服务")
+    }
+
+    fun stopService() {
+        CompanionService.stop(getApplication())
+        _state.value = _state.value.copy(message = "已停止采集")
+    }
+
+    fun unpair() {
+        CompanionService.stop(getApplication())
+        settings.unpair()
+        _state.value = UiState(
+            paired = false,
+            onboardingDone = false,
+            serverUrl = settings.serverUrl,
+            deviceId = settings.deviceId,
+        )
+    }
+}
