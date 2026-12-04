@@ -826,6 +826,46 @@ async def test_draft_inbox_confirm_cancel_and_lifecycle(tmp_path):
     assert saved["status"] == "pending"
 
 
+async def test_act_draft_stays_pending_after_dispatch(tmp_path):
+    """草稿推送到通知后必须仍是 pending，否则收件箱和确认入口都会失效。"""
+    rt = await make_runtime(tmp_path)
+    device_id = "dev_draft_send"
+    await rt.db.execute(
+        "INSERT INTO device_credentials(device_id, account_id, credential_hash, issued_at_ms)"
+        " VALUES (?,?,?,?)",
+        (device_id, rt.account_id, hash_secret("draft-send-token"), now_ms()),
+    )
+    await rt.db.execute(
+        "INSERT INTO presence(device_id, account_id, state, updated_at_ms) VALUES (?,?,'online',?)",
+        (device_id, rt.account_id, now_ms()),
+    )
+    draft = await rt.policy.create_act_draft(
+        rt.account_id, device_id, "commitment.create",
+        {"content": "投递后仍可确认", "due_at_ms": None}, "提醒：投递后仍可确认",
+    )
+
+    assert await rt.outbox.tick() == 1
+    assert [message.intent.action for _, _, message in rt.bus.published] == ["commitment.create"]
+    saved = await rt.db.fetchone("SELECT status, retry_count FROM intents WHERE id=?", (draft["id"],))
+    assert saved["status"] == "pending"
+    assert saved["retry_count"] == 1
+    # 已经推送过的草稿不应每个 tick 重复推送
+    assert await rt.outbox.tick() == 0
+
+    client = TestClient(create_app(rt))
+    headers = {"Authorization": f"Bearer {rt.settings.dev_token}"}
+    listed = client.get("/api/v1/drafts", headers=headers).json()["drafts"]
+    assert [item["id"] for item in listed] == [draft["id"]]
+    confirmed = client.post(
+        "/api/v1/drafts/confirm",
+        headers=headers,
+        json={"action": "commitment.create", "payload": {}, "intent_id": draft["id"]},
+    )
+    assert confirmed.status_code == 200
+    saved = await rt.db.fetchone("SELECT status FROM intents WHERE id=?", (draft["id"],))
+    assert saved["status"] == "acked"
+
+
 async def test_situations_and_policies_are_account_scoped(tmp_path):
     rt = await make_runtime(tmp_path)
     other = "acc_other"

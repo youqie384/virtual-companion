@@ -28,9 +28,10 @@ class Outbox:
         await self.db.execute(
             "UPDATE intents SET status='failed' WHERE status='sent' AND retry_count>=?", (MAX_RETRY,)
         )
+        # ACT 草稿投递后仍需保持 pending 等用户决定；retry_count 用来标记已投递，避免重复推送。
         rows = await self.db.fetchall(
-            "SELECT * FROM intents WHERE status='pending' AND scheduled_at_ms<=? ORDER BY priority DESC, created_at_ms"
-            " LIMIT 20",
+            "SELECT * FROM intents WHERE status='pending' AND scheduled_at_ms<=?"
+            " AND (kind<>'ACT' OR retry_count=0) ORDER BY priority DESC, created_at_ms LIMIT 20",
             (ts,),
         )
         retry_rows = await self.db.fetchall(
@@ -79,9 +80,16 @@ class Outbox:
         ok = self.bus.publish_down(row["account_id"], device_id, message, remaining_s)
         if not ok:
             return 0
-        await self.db.execute(
-            "UPDATE intents SET status='sent', sent_at_ms=?, retry_count=retry_count+1 WHERE id=?",
-            (ts, row["id"]),
-        )
+        if row["kind"] == "ACT":
+            # 草稿的存活状态由用户确认/取消决定，不能因为“已推送”就变成 sent。
+            await self.db.execute(
+                "UPDATE intents SET sent_at_ms=?, retry_count=retry_count+1 WHERE id=?",
+                (ts, row["id"]),
+            )
+        else:
+            await self.db.execute(
+                "UPDATE intents SET status='sent', sent_at_ms=?, retry_count=retry_count+1 WHERE id=?",
+                (ts, row["id"]),
+            )
         log.info("intent sent id=%s device=%s retry=%s", row["id"], device_id, row["retry_count"] + 1)
         return 1
