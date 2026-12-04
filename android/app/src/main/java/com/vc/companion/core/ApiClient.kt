@@ -95,6 +95,16 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/commitments/$commitmentId/complete").post("{}".toRequestBody(jsonType)).build())
     }
 
+    suspend fun confirmDraft(action: String, payloadJson: String): Unit = withContext(Dispatchers.IO) {
+        val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
+        val body = JSONObject()
+            .put("action", action)
+            .put("payload", payload)
+            .toString()
+            .toRequestBody(jsonType)
+        execute(authRequest("/api/v1/drafts/confirm").post(body).build())
+    }
+
     suspend fun deleteAccount(): Unit = withContext(Dispatchers.IO) {
         execute(authRequest("/api/v1/account/delete").post("{}".toRequestBody(jsonType)).build())
     }

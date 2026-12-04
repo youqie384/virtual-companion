@@ -66,7 +66,7 @@ class Dialogue:
     async def _remember_if_needed(self, account_id: str, text: str, conversation_id: str) -> None:
         """用户显式要求记住/提醒时落记忆；提醒另建 commitment，memory 只存引用。"""
         if "提醒我" in text:
-            await self._create_commitment(account_id, text, conversation_id)
+            await self._create_commitment_draft(account_id, text)
             return
         if not any(trigger in text for trigger in MEMORY_TRIGGERS):
             return
@@ -84,30 +84,28 @@ class Dialogue:
         await MemoryStore(self.db).add(account_id, content, source_ids=[conversation_id])
         await log(self.db, account_id, "system", "memory.create", "memory", conversation_id)
 
-    async def _create_commitment(self, account_id: str, text: str, conversation_id: str) -> None:
-        from .commitments import Commitments
-        from .memory import MemoryStore
+    async def _create_commitment_draft(self, account_id: str, text: str) -> bool:
+        """提醒先生成 ACT 草稿；用户确认后才落 commitments。"""
+        from .policy import PolicyEngine
         from .timeparse import parse_due_ms
 
         content = text.split("提醒我", 1)[1].strip(" ：:，,。") or text.strip()
         content = content[:500]
         if not content:
-            return
-        store = Commitments(self.db)
-        existing = await self.db.fetchone(
-            "SELECT 1 FROM commitments WHERE account_id=? AND content=? AND status='open'",
-            (account_id, content),
+            return False
+        device = await self.db.fetchone(
+            "SELECT id FROM devices WHERE account_id=? ORDER BY created_at_ms DESC LIMIT 1",
+            (account_id,),
         )
-        if existing:
-            return
+        if not device:
+            return False
         account = await self.db.fetchone("SELECT tz FROM accounts WHERE id=?", (account_id,))
         due_at_ms = parse_due_ms(text, account["tz"] if account else "Asia/Shanghai")
-        commitment_id = await store.create(account_id, content, due_at_ms)
-        await MemoryStore(self.db).add(
-            account_id, text.strip()[:2000], kind="commitment",
-            source_ids=[conversation_id], commitment_id=commitment_id,
+        payload = {"content": content, "due_at_ms": due_at_ms}
+        await PolicyEngine(self.db).create_act_draft(
+            account_id, device["id"], "commitment.create", payload, f"提醒：{content}"
         )
-        await log(self.db, account_id, "system", "memory.create", "commitment", commitment_id)
+        return True
 
     async def _context(self, account_id: str) -> str:
         trait = await self.db.fetchone("SELECT persona_json, style_json FROM trait_profiles WHERE account_id=?",
@@ -155,6 +153,8 @@ class Dialogue:
             return "那就先歇十分钟吧。剩下的事我记着，等你回来再挑。"
         if any(word in text for word in ("计划", "安排", "待办", "做不完")):
             return "给我三件事的名字，我按轻重排一下；其余的今天可以放过。"
+        if "提醒我" in text:
+            return "我起草了一个提醒，你在通知里点「确认执行」后才会生效。"
         if "记住" in text or "提醒" in text:
             return "好，我记下了。到点我会先问你要不要现在处理，不替你直接做。"
         if hour < 6:

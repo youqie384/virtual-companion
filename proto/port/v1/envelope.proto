@@ -109,6 +109,10 @@ message Intent {
   string situation_id = 8;
   string state_id = 9;        // 可解释链：Intent → state → evidence
   repeated string evidence = 10;
+  // ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+  // 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+  string action = 11;         // commitment.create | todo.create | calendar.write | remind.schedule
+  string action_json = 12;
 
   enum IntentKind {
     SPEAK = 0; NOTIFY = 1; ASK = 2; ACT = 3; HINT = 4;

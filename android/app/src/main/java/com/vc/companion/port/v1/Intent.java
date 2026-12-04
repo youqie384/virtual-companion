@@ -20,6 +20,8 @@ public  final class Intent extends
     situationId_ = "";
     stateId_ = "";
     evidence_ = com.google.protobuf.GeneratedMessageLite.emptyProtobufList();
+    action_ = "";
+    actionJson_ = "";
   }
   /**
    * Protobuf enum {@code port.v1.Intent.IntentKind}
@@ -704,6 +706,125 @@ public  final class Intent extends
     evidence_.add(value.toStringUtf8());
   }
 
+  public static final int ACTION_FIELD_NUMBER = 11;
+  private java.lang.String action_;
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @return The action.
+   */
+  @java.lang.Override
+  public java.lang.String getAction() {
+    return action_;
+  }
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @return The bytes for action.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getActionBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(action_);
+  }
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @param value The action to set.
+   */
+  private void setAction(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  
+    action_ = value;
+  }
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   */
+  private void clearAction() {
+
+    action_ = getDefaultInstance().getAction();
+  }
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @param value The bytes for action to set.
+   */
+  private void setActionBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    action_ = value.toStringUtf8();
+
+  }
+
+  public static final int ACTION_JSON_FIELD_NUMBER = 12;
+  private java.lang.String actionJson_;
+  /**
+   * <code>string action_json = 12;</code>
+   * @return The actionJson.
+   */
+  @java.lang.Override
+  public java.lang.String getActionJson() {
+    return actionJson_;
+  }
+  /**
+   * <code>string action_json = 12;</code>
+   * @return The bytes for actionJson.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getActionJsonBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(actionJson_);
+  }
+  /**
+   * <code>string action_json = 12;</code>
+   * @param value The actionJson to set.
+   */
+  private void setActionJson(
+      java.lang.String value) {
+    java.lang.Class<?> valueClass = value.getClass();
+  
+    actionJson_ = value;
+  }
+  /**
+   * <code>string action_json = 12;</code>
+   */
+  private void clearActionJson() {
+
+    actionJson_ = getDefaultInstance().getActionJson();
+  }
+  /**
+   * <code>string action_json = 12;</code>
+   * @param value The bytes for actionJson to set.
+   */
+  private void setActionJsonBytes(
+      com.google.protobuf.ByteString value) {
+    checkByteStringIsUtf8(value);
+    actionJson_ = value.toStringUtf8();
+
+  }
+
   public static com.vc.companion.port.v1.Intent parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -1384,6 +1505,129 @@ public  final class Intent extends
       return this;
     }
 
+    /**
+     * <pre>
+     * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+     * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+     * </pre>
+     *
+     * <code>string action = 11;</code>
+     * @return The action.
+     */
+    @java.lang.Override
+    public java.lang.String getAction() {
+      return instance.getAction();
+    }
+    /**
+     * <pre>
+     * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+     * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+     * </pre>
+     *
+     * <code>string action = 11;</code>
+     * @return The bytes for action.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getActionBytes() {
+      return instance.getActionBytes();
+    }
+    /**
+     * <pre>
+     * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+     * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+     * </pre>
+     *
+     * <code>string action = 11;</code>
+     * @param value The action to set.
+     * @return This builder for chaining.
+     */
+    public Builder setAction(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.setAction(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+     * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+     * </pre>
+     *
+     * <code>string action = 11;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearAction() {
+      copyOnWrite();
+      instance.clearAction();
+      return this;
+    }
+    /**
+     * <pre>
+     * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+     * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+     * </pre>
+     *
+     * <code>string action = 11;</code>
+     * @param value The bytes for action to set.
+     * @return This builder for chaining.
+     */
+    public Builder setActionBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.setActionBytes(value);
+      return this;
+    }
+
+    /**
+     * <code>string action_json = 12;</code>
+     * @return The actionJson.
+     */
+    @java.lang.Override
+    public java.lang.String getActionJson() {
+      return instance.getActionJson();
+    }
+    /**
+     * <code>string action_json = 12;</code>
+     * @return The bytes for actionJson.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getActionJsonBytes() {
+      return instance.getActionJsonBytes();
+    }
+    /**
+     * <code>string action_json = 12;</code>
+     * @param value The actionJson to set.
+     * @return This builder for chaining.
+     */
+    public Builder setActionJson(
+        java.lang.String value) {
+      copyOnWrite();
+      instance.setActionJson(value);
+      return this;
+    }
+    /**
+     * <code>string action_json = 12;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearActionJson() {
+      copyOnWrite();
+      instance.clearActionJson();
+      return this;
+    }
+    /**
+     * <code>string action_json = 12;</code>
+     * @param value The bytes for actionJson to set.
+     * @return This builder for chaining.
+     */
+    public Builder setActionJsonBytes(
+        com.google.protobuf.ByteString value) {
+      copyOnWrite();
+      instance.setActionJsonBytes(value);
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:port.v1.Intent)
   }
   @java.lang.Override
@@ -1410,10 +1654,13 @@ public  final class Intent extends
             "situationId_",
             "stateId_",
             "evidence_",
+            "action_",
+            "actionJson_",
           };
           java.lang.String info =
-              "\u0000\n\u0000\u0000\u0001\n\n\u0000\u0002\u0000\u0001\f\u0002\u0208\u0003\u0208" +
-              "\u0004\u000b\u0005\u0003\u0006\u021a\u0007\u0208\b\u0208\t\u0208\n\u021a";
+              "\u0000\f\u0000\u0000\u0001\f\f\u0000\u0002\u0000\u0001\f\u0002\u0208\u0003\u0208" +
+              "\u0004\u000b\u0005\u0003\u0006\u021a\u0007\u0208\b\u0208\t\u0208\n\u021a\u000b\u0208" +
+              "\f\u0208";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

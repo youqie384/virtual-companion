@@ -13,6 +13,7 @@ from .audit import log
 from .db import hash_secret
 from .discovery import active_signals
 from .ids import now_ms
+from .policy import SUPPORTED_DRAFT_ACTIONS
 from .runtime import Runtime
 
 
@@ -41,6 +42,11 @@ class RenameBody(BaseModel):
 
 class OnboardingBody(BaseModel):
     answers: dict[str, str]
+
+
+class DraftConfirmBody(BaseModel):
+    action: str
+    payload: dict
 
 
 def create_app(runtime: Runtime) -> FastAPI:
@@ -244,6 +250,32 @@ def create_app(runtime: Runtime) -> FastAPI:
         if not await runtime.commitments.complete(ident["account_id"], commitment_id):
             raise HTTPException(404, "commitment not found")
         return {"ok": True}
+
+    @app.post("/api/v1/drafts/confirm")
+    async def confirm_draft(body: DraftConfirmBody, ident: dict = Depends(require_user)):
+        """ACT 草稿确认：用户会话校验后执行白名单动作，设备凭据不可调用。"""
+        if body.action not in SUPPORTED_DRAFT_ACTIONS:
+            raise HTTPException(400, "unsupported draft action")
+        content = str(body.payload.get("content", "")).strip()[:500]
+        if not content:
+            raise HTTPException(400, "empty draft content")
+        due_raw = body.payload.get("due_at_ms")
+        due_at_ms = int(due_raw) if isinstance(due_raw, (int, float)) else None
+        account_id = ident["account_id"]
+        existing = await runtime.db.fetchone(
+            "SELECT id FROM commitments WHERE account_id=? AND content=? AND status='open'",
+            (account_id, content),
+        )
+        if existing:
+            return {"ok": True, "commitment_id": existing["id"], "deduplicated": True}
+        commitment_id = await runtime.commitments.create(
+            account_id, content, due_at_ms, source=f"act_draft:{body.action}"
+        )
+        await runtime.memory.add(
+            account_id, f"提醒：{content}", kind="commitment", commitment_id=commitment_id
+        )
+        await log(runtime.db, account_id, ident["actor"], "draft.confirm", "commitment", commitment_id)
+        return {"ok": True, "commitment_id": commitment_id}
 
     @app.delete("/api/v1/memory/{memory_id}")
     async def delete_memory(memory_id: str, ident: dict = Depends(require_user)):

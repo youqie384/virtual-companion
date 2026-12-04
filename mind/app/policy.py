@@ -14,6 +14,8 @@ GLOBAL_DAILY_CAP = 6
 SITUATION_DAILY_CAP = 2
 DEDUPE_WINDOW_MS = 30 * 60 * 1000
 INTENT_TTL_MS = 10 * 60 * 1000
+DRAFT_TTL_MS = 24 * 3600 * 1000
+SUPPORTED_DRAFT_ACTIONS = ("commitment.create", "todo.create")
 # 闸下探索：避免高闸值与低提案量互相锁定，形成样本饥饿。
 EXPLORE_UNDER_GATE = 0.05
 
@@ -165,6 +167,26 @@ class PolicyEngine:
         await log(self.db, account_id, actor, "intent.create", "intent", intent_id)
         result = {"id": intent_id, "text": text, "kind": kind, "channel": channel, "tone": tone}
         return (result, "intent_created") if with_reason else result
+
+    async def create_act_draft(self, account_id: str, device_id: str, action: str,
+                               payload: dict, text: str, at: int | None = None) -> dict:
+        """生成 ACT 草稿 Intent；不执行任何副作用，等设备确认后回调 API。"""
+        if action not in SUPPORTED_DRAFT_ACTIONS:
+            raise ValueError(f"unsupported draft action: {action}")
+        ts = at or now_ms()
+        intent_id = ulid(ts)
+        await self.db.execute(
+            "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+            " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+            " scheduled_at_ms, action, action_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                intent_id, account_id, None, None, device_id, "ACT", text, "gentle",
+                "notification", 6, ts + DRAFT_TTL_MS, f"draft:{intent_id}", "[]",
+                "pending", ts, ts, action, json.dumps(payload, ensure_ascii=False),
+            ),
+        )
+        await log(self.db, account_id, "system", "draft.create", "intent", intent_id)
+        return {"id": intent_id, "action": action, "payload": payload, "text": text}
 
     async def create_reminder(self, account_id: str, device_id: str, commitment_id: str,
                               content: str, at: int | None = None) -> str:

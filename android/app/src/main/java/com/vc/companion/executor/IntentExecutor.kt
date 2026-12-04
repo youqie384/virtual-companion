@@ -87,9 +87,28 @@ class IntentExecutor(
             )
         }
 
+        fun draftPending(): PendingIntent {
+            val target = Intent(context, IntentActionReceiver::class.java).apply {
+                action = IntentActionReceiver.ACTION_CONFIRM_DRAFT
+                putExtra(IntentActionReceiver.EXTRA_INTENT_ID, msgId)
+                putExtra(IntentActionReceiver.EXTRA_DRAFT_ACTION, intent.action)
+                putExtra(IntentActionReceiver.EXTRA_DRAFT_PAYLOAD, intent.actionJson)
+            }
+            return PendingIntent.getBroadcast(
+                context, notificationId * 31 + 7, target,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
         val builder = NotificationCompat.Builder(context, "companion")
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (draft) "她起草了一份" else "她")
+            .setContentTitle(
+                when {
+                    draft && intent.action.isNotBlank() -> "她起草了一个待办"
+                    draft -> "她起草了一份"
+                    else -> "她"
+                }
+            )
             .setContentText(intent.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(intent.text))
             .setContentIntent(openPending)
@@ -98,28 +117,44 @@ class IntentExecutor(
             .setSilent(silent)
             .setDeleteIntent(actionPending(IntentActionReceiver.ACTION_DISMISSED))
 
-        if (ask) {
-            val remoteInput = RemoteInput.Builder(IntentActionReceiver.KEY_REPLY)
-                .setLabel("回复她")
-                .build()
-            val replyAction = NotificationCompat.Action.Builder(
-                R.drawable.ic_notification, "回复",
-                actionPending(IntentActionReceiver.ACTION_REPLIED),
-            ).addRemoteInput(remoteInput).build()
-            builder.addAction(replyAction)
+        if (draft) {
+            if (intent.action.isNotBlank()) {
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_notification, "确认执行", draftPending(),
+                    ).build()
+                )
+            }
+            builder.addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification, "先不用",
+                    actionPending(IntentActionReceiver.ACTION_DISMISSED),
+                ).build()
+            )
+        } else {
+            if (ask) {
+                val remoteInput = RemoteInput.Builder(IntentActionReceiver.KEY_REPLY)
+                    .setLabel("回复她")
+                    .build()
+                val replyAction = NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification, "回复",
+                    actionPending(IntentActionReceiver.ACTION_REPLIED),
+                ).addRemoteInput(remoteInput).build()
+                builder.addAction(replyAction)
+            }
+            builder.addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification, "记下了",
+                    actionPending(IntentActionReceiver.ACTION_OPENED),
+                ).build()
+            )
+            builder.addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification, "别说了",
+                    actionPending(IntentActionReceiver.ACTION_COMPLAINED),
+                ).build()
+            )
         }
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                R.drawable.ic_notification, "记下了",
-                actionPending(IntentActionReceiver.ACTION_OPENED),
-            ).build()
-        )
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                R.drawable.ic_notification, "别说了",
-                actionPending(IntentActionReceiver.ACTION_COMPLAINED),
-            ).build()
-        )
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())

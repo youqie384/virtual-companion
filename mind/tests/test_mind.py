@@ -319,19 +319,26 @@ def test_parse_due_ms():
     assert parse_due_ms("提醒我明天交周报", "Asia/Shanghai", now) is None
 
 
-async def test_dialogue_creates_commitment(tmp_path):
+async def test_dialogue_creates_act_draft(tmp_path):
     rt = await make_runtime(tmp_path)
+    await register_device(rt)
     await rt.dialogue.reply(rt.account_id, "提醒我明天下午3点开会")
-    rows = await rt.db.fetchall("SELECT * FROM commitments")
-    assert len(rows) == 1
-    assert rows[0]["status"] == "open"
-    assert rows[0]["due_at_ms"] is not None
-    memories = await rt.memory.list(rt.account_id)
-    assert memories[0]["kind"] == "commitment"
-    link = await rt.db.fetchone("SELECT commitment_id FROM memories WHERE account_id=?", (rt.account_id,))
-    assert link["commitment_id"] == rows[0]["id"]
+    assert await rt.db.fetchall("SELECT * FROM commitments") == []
+    intent = await rt.db.fetchone("SELECT * FROM intents WHERE kind='ACT'")
+    assert intent is not None
+    assert intent["action"] == "commitment.create"
+    payload = json.loads(intent["action_json"])
+    assert payload["content"] == "明天下午3点开会"
+    assert payload["due_at_ms"] is not None
+    assert await rt.memory.list(rt.account_id) == []
+
+    await rt.outbox.tick()
+    downstream = [m for _, _, m in rt.bus.published if m.WhichOneof("body") == "intent"]
+    assert downstream and downstream[-1].intent.action == "commitment.create"
+    assert json.loads(downstream[-1].intent.action_json)["content"] == "明天下午3点开会"
+
     await rt.dialogue.reply(rt.account_id, "提醒我明天下午3点开会")
-    assert len(await rt.db.fetchall("SELECT * FROM commitments")) == 1
+    assert len(await rt.db.fetchall("SELECT * FROM intents WHERE kind='ACT'")) == 2
 
 
 async def test_due_commitment_creates_reminder_once(tmp_path):
@@ -661,6 +668,20 @@ async def test_user_session_can_delete_memory(tmp_path):
                        headers=headers).status_code == 200
     saved = await rt.db.fetchone("SELECT status FROM commitments WHERE id=?", (commitment_id,))
     assert saved["status"] == "done"
+
+    draft = {"action": "commitment.create", "payload": {"content": "确认草稿测试", "due_at_ms": None}}
+    assert client.post("/api/v1/drafts/confirm", headers=device_headers, json=draft).status_code == 403
+    confirmed = client.post("/api/v1/drafts/confirm", headers=headers, json=draft)
+    assert confirmed.status_code == 200
+    created = await rt.db.fetchone(
+        "SELECT * FROM commitments WHERE content='确认草稿测试' AND status='open'"
+    )
+    assert created is not None
+    assert confirmed.json()["commitment_id"] == created["id"]
+    memories = await rt.db.fetchall(
+        "SELECT * FROM memories WHERE kind='commitment' AND commitment_id=?", (created["id"],)
+    )
+    assert len(memories) == 1
 
 
 async def test_situations_and_policies_are_account_scoped(tmp_path):

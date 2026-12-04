@@ -64,6 +64,8 @@ class Outbox:
             situation_id=row["situation_id"] or "",
             state_id=row["state_id"] or "",
             evidence=json.loads(row["evidence_json"] or "[]"),
+            action=row["action"] if "action" in row.keys() else "",
+            action_json=row["action_json"] if "action_json" in row.keys() else "",
         )
         message = envelope_pb2.Downstream(
             msg_id=row["id"],

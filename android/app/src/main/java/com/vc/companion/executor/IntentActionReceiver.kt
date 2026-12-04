@@ -3,6 +3,8 @@ package com.vc.companion.executor
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.RemoteInput
 import com.vc.companion.AppGraph
@@ -36,16 +38,39 @@ class IntentActionReceiver : BroadcastReceiver() {
                 }
                 Toast.makeText(context, "已转达", Toast.LENGTH_SHORT).show()
             }
+            ACTION_CONFIRM_DRAFT -> {
+                val action = intent.getStringExtra(EXTRA_DRAFT_ACTION).orEmpty()
+                val payload = intent.getStringExtra(EXTRA_DRAFT_PAYLOAD).orEmpty()
+                if (action.isBlank()) return
+                val pending = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    val ok = runCatching { AppGraph.api.confirmDraft(action, payload) }.isSuccess
+                    if (ok) {
+                        mqtt.sendFeedback(intentId, Feedback.Reaction.REPLIED, "draft_confirmed")
+                    }
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(
+                            context,
+                            if (ok) "已按草稿创建" else "确认失败，请检查是否重新配对",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    pending.finish()
+                }
+            }
         }
     }
 
     companion object {
         const val EXTRA_INTENT_ID = "intent_id"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_DRAFT_ACTION = "draft_action"
+        const val EXTRA_DRAFT_PAYLOAD = "draft_payload"
         const val KEY_REPLY = "reply"
         const val ACTION_OPENED = "com.vc.companion.OPENED"
         const val ACTION_DISMISSED = "com.vc.companion.DISMISSED"
         const val ACTION_COMPLAINED = "com.vc.companion.COMPLAINED"
         const val ACTION_REPLIED = "com.vc.companion.REPLIED"
+        const val ACTION_CONFIRM_DRAFT = "com.vc.companion.CONFIRM_DRAFT"
     }
 }

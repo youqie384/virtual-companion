@@ -160,4 +160,38 @@ public interface IntentOrBuilder extends
    */
   com.google.protobuf.ByteString
       getEvidenceBytes(int index);
+
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @return The action.
+   */
+  java.lang.String getAction();
+  /**
+   * <pre>
+   * ACT 草稿：action 为白名单工具名，action_json 为经过校验的参数。
+   * 只有用户在设备上确认后才执行；旧客户端忽略这两个字段。
+   * </pre>
+   *
+   * <code>string action = 11;</code>
+   * @return The bytes for action.
+   */
+  com.google.protobuf.ByteString
+      getActionBytes();
+
+  /**
+   * <code>string action_json = 12;</code>
+   * @return The actionJson.
+   */
+  java.lang.String getActionJson();
+  /**
+   * <code>string action_json = 12;</code>
+   * @return The bytes for actionJson.
+   */
+  com.google.protobuf.ByteString
+      getActionJsonBytes();
 }
