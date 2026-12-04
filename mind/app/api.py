@@ -13,6 +13,7 @@ from .audit import log
 from .db import hash_secret
 from .discovery import active_signals
 from .ids import now_ms
+from .metrics import prediction_lead
 from .policy import SUPPORTED_DRAFT_ACTIONS
 from .runtime import Runtime
 
@@ -168,6 +169,10 @@ def create_app(runtime: Runtime) -> FastAPI:
             **latest,
             "history": await runtime.evaluation.history(account_id, 10),
         }
+
+    @app.get("/api/v1/metrics")
+    async def metrics(ident: dict = Depends(identity)):
+        return await prediction_lead(runtime.db, ident["account_id"])
 
     @app.post("/api/v1/evaluation/rollback")
     async def evaluation_rollback(ident: dict = Depends(require_user)):

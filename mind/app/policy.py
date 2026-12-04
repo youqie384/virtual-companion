@@ -15,6 +15,8 @@ SITUATION_DAILY_CAP = 2
 DEDUPE_WINDOW_MS = 30 * 60 * 1000
 INTENT_TTL_MS = 10 * 60 * 1000
 DRAFT_TTL_MS = 24 * 3600 * 1000
+# 提前决策、延后下发：cautious 时不立即打断，10 分钟后再投递。
+DEFER_CAUTIOUS_MS = 10 * 60 * 1000
 SUPPORTED_DRAFT_ACTIONS = ("commitment.create", "todo.create")
 # 闸下探索：避免高闸值与低提案量互相锁定，形成样本饥饿。
 EXPLORE_UNDER_GATE = 0.05
@@ -105,6 +107,7 @@ class PolicyEngine:
         at: int | None = None,
         skip_dedupe: bool = False,
         with_reason: bool = False,
+        scheduled_at_ms: int | None = None,
     ):
         ts = at or now_ms()
         policy = await self.db.fetchone(
@@ -141,6 +144,7 @@ class PolicyEngine:
         )
         if consume_budget:
             await self._consume(account_id, date, situation_id)
+        deliver_at = scheduled_at_ms or ts
         await self.db.execute(
             "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
             " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
@@ -156,12 +160,12 @@ class PolicyEngine:
                 tone,
                 channel,
                 5,
-                ts + INTENT_TTL_MS,
+                deliver_at + INTENT_TTL_MS,
                 dedupe_key,
                 json.dumps(state.get("evidence", []), ensure_ascii=False),
                 "pending",
                 ts,
-                ts,
+                deliver_at,
             ),
         )
         await log(self.db, account_id, actor, "intent.create", "intent", intent_id)
@@ -267,7 +271,8 @@ class PolicyEngine:
                                      False, "probability_gate", score, availability, gate=gate, weight=weight)
             return None
         intent, reason = await self.create_intent(
-            account_id, device_id, situation_id, state, with_reason=True
+            account_id, device_id, situation_id, state, with_reason=True, at=ts,
+            scheduled_at_ms=ts + DEFER_CAUTIOUS_MS if availability == "cautious" else ts,
         )
         if intent is not None and explored:
             reason = "explore_under_gate"

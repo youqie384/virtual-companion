@@ -18,6 +18,7 @@ from .ids import now_ms
 from .ingest import Ingest
 from .learning import Learning
 from .memory import MemoryStore
+from .metrics import prediction_lead
 from .outbox import Outbox
 from .policy import PolicyEngine
 from .registry import Registry
@@ -311,4 +312,5 @@ class Runtime:
             "signal_count": len(await active_signals(self.db, account_id)),
             "mqtt_connected": self.bus.connected,
             "evaluation": await self.evaluation.latest(account_id),
+            "prediction_lead": await prediction_lead(self.db, account_id),
         }

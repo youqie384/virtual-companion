@@ -10,6 +10,7 @@ from mind.app import discovery, pairing, policy as policy_module
 from mind.app.api import create_app
 from mind.app.config import Settings
 from mind.app.db import hash_secret
+from mind.app.metrics import prediction_lead
 from mind.app.timeparse import parse_due_ms
 from mind.app.dialogue import Dialogue
 from mind.app.ids import now_ms, ulid
@@ -447,6 +448,55 @@ async def test_policy_explores_under_gate(tmp_path, monkeypatch):
     row = await rt.db.fetchone("SELECT * FROM policy_decisions ORDER BY ts_ms DESC LIMIT 1")
     assert row["proposed"] == 1
     assert row["reason"] == "explore_under_gate"
+
+
+async def test_cautious_decision_schedules_delivery(tmp_path, monkeypatch):
+    rt = await make_runtime(tmp_path)
+    await register_device(rt)
+    await rt.db.execute(
+        "INSERT INTO kv(k,v) VALUES ('eval_gate:acc_dev','0.0') ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+    )
+    monkeypatch.setattr(policy_module.random, "random", lambda: 0.0)
+    state = {"z": {}, "ts_ms": now_ms(), "id": "st", "evidence": [],
+             "feature_version": rt.features.version, "availability": "cautious"}
+    intent = await rt.policy.decide(rt.account_id, "dev_test", "sit_default", state)
+    assert intent is not None
+    row = await rt.db.fetchone("SELECT * FROM intents WHERE id=?", (intent["id"],))
+    assert row["scheduled_at_ms"] > row["created_at_ms"]
+    assert row["scheduled_at_ms"] - row["created_at_ms"] == policy_module.DEFER_CAUTIOUS_MS
+    assert row["expires_at_ms"] == row["scheduled_at_ms"] + policy_module.INTENT_TTL_MS
+    await rt.outbox.tick()
+    assert not [m for _, _, m in rt.bus.published if m.WhichOneof("body") == "intent"]
+
+
+async def test_prediction_lead_metric(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    await rt.db.execute(
+        "INSERT INTO states(id, account_id, ts_ms, vector_json, feature_version, confidence)"
+        " VALUES (?,?,?,?,?,?)",
+        (ulid(now - 20 * 60_000), rt.account_id, now - 20 * 60_000,
+         json.dumps({"availability": "open"}), rt.features.version, 0.8),
+    )
+    await rt.db.execute(
+        "INSERT INTO states(id, account_id, ts_ms, vector_json, feature_version, confidence)"
+        " VALUES (?,?,?,?,?,?)",
+        (ulid(now - 5 * 60_000), rt.account_id, now - 5 * 60_000,
+         json.dumps({"availability": "cautious"}), rt.features.version, 0.8),
+    )
+    await rt.db.execute(
+        "INSERT INTO intents(id, account_id, situation_id, device_id, kind, text, tone, channel,"
+        " priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms, scheduled_at_ms)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (ulid(now - 10 * 60_000), rt.account_id, "sit_default", "dev_test", "NOTIFY", "提前决策",
+         "gentle", "notification", 5, now, "m", "[]", "pending",
+         now - 10 * 60_000, now - 6 * 60_000),
+    )
+    result = await prediction_lead(rt.db, rt.account_id)
+    assert result["mutations"] == 1
+    assert result["covered"] == 1
+    assert result["ratio"] == 1.0
+    assert result["average_decision_lead_ms"] == 4 * 60_000
 
 
 async def test_evaluation_confusion_matrix(tmp_path):
