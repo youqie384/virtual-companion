@@ -347,6 +347,15 @@ async def test_due_commitment_creates_reminder_once(tmp_path):
     assert saved["intent_id"] == intent["id"]
     assert await rt.run_due_commitments() == 0
 
+    await rt.ingest.handle(
+        rt.account_id, "dev_phone",
+        upstream(rt.account_id, "dev_phone", "feedback", envelope_pb2.Feedback(
+            intent_id=intent["id"], device_id="dev_phone",
+            reaction=envelope_pb2.Feedback.OPENED, latency_ms=500)),
+    )
+    done = await rt.db.fetchone("SELECT status FROM commitments WHERE id=?", (commitment_id,))
+    assert done["status"] == "done"
+
 
 async def test_memory_and_dialogue_fallback(tmp_path):
     rt = await make_runtime(tmp_path)

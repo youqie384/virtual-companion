@@ -30,6 +30,14 @@ class Learning:
             return
         await self.db.execute("UPDATE intents SET status='acked' WHERE id=?", (intent_id,))
 
+        if reaction in (1, 2):
+            done = await self.db.execute(
+                "UPDATE commitments SET status='done' WHERE account_id=? AND intent_id=? AND status='open'",
+                (account_id, intent_id),
+            )
+            if done:
+                await log(self.db, account_id, "user", "commitment.done", "commitment", intent_id)
+
         policy = await self.db.fetchone(
             "SELECT * FROM policies WHERE situation_id=? AND account_id=?",
             (intent["situation_id"], account_id),
