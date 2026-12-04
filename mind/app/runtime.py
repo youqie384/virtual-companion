@@ -215,6 +215,12 @@ class Runtime:
                     "DELETE FROM evaluation_consumed WHERE evaluated_at_ms<?",
                     (now - 180 * 86400 * 1000,),
                 )
+                await self.db.execute(
+                    "DELETE FROM user_sessions WHERE expires_at_ms<?", (now - 30 * 86400 * 1000,)
+                )
+                await self.db.execute(
+                    "DELETE FROM pairing_sessions WHERE expires_at_ms<?", (now - 7 * 86400 * 1000,)
+                )
                 await self.memory.purge()
                 await self.memory.purge_expired_accounts(now)
             except Exception:
