@@ -34,7 +34,9 @@ class SituationEngine:
         return "sit_default"
 
     async def _ensure_policy(self, situation_id: str, account_id: str) -> None:
-        row = await self.db.fetchone("SELECT 1 FROM policies WHERE situation_id=?", (situation_id,))
+        row = await self.db.fetchone(
+            "SELECT 1 FROM policies WHERE situation_id=? AND account_id=?", (situation_id, account_id)
+        )
         if row:
             return
         await self.db.execute(
@@ -100,7 +102,9 @@ class SituationEngine:
         return best_id
 
     async def _absorb(self, situation_id: str, account_id: str, z: dict, state: dict) -> None:
-        row = await self.db.fetchone("SELECT * FROM situations WHERE id=?", (situation_id,))
+        row = await self.db.fetchone(
+            "SELECT * FROM situations WHERE id=? AND account_id=?", (situation_id, account_id)
+        )
         if not row:
             return
         centroid = json.loads(row["centroid_json"] or "{}")
@@ -113,9 +117,9 @@ class SituationEngine:
         ts = state.get("ts_ms", now_ms())
         await self.db.execute(
             "UPDATE situations SET centroid_json=?, sample_count=sample_count+1, last_seen_ms=?,"
-            " feature_version=? WHERE id=?",
+            " feature_version=? WHERE id=? AND account_id=?",
             (json.dumps(centroid, ensure_ascii=False), ts, state.get("feature_version", row["feature_version"]),
-             situation_id),
+             situation_id, account_id),
         )
 
     async def _spawn(self, account_id: str, z: dict, feature_version: str) -> str:
@@ -159,14 +163,15 @@ class SituationEngine:
             merged[key] = (a.get(key, 0.0) * na + b.get(key, 0.0) * nb) / (na + nb)
         await self.db.execute(
             "UPDATE situations SET centroid_json=?, sample_count=?, last_seen_ms=MAX(?, COALESCE(last_seen_ms,0)),"
-            " weight=? WHERE id=?",
+            " weight=? WHERE id=? AND account_id=?",
             (json.dumps(merged, ensure_ascii=False), keep["sample_count"] + other["sample_count"],
-             other["last_seen_ms"] or 0, max(keep["weight"], other["weight"]), keep_id),
+             other["last_seen_ms"] or 0, max(keep["weight"], other["weight"]), keep_id, account_id),
         )
         await self.db.execute("UPDATE intents SET situation_id=? WHERE account_id=? AND situation_id=?",
                               (keep_id, account_id, merge_id))
-        await self.db.execute("DELETE FROM policies WHERE situation_id=?", (merge_id,))
-        await self.db.execute("DELETE FROM situations WHERE id=?", (merge_id,))
+        await self.db.execute("DELETE FROM policies WHERE situation_id=? AND account_id=?",
+                              (merge_id, account_id))
+        await self.db.execute("DELETE FROM situations WHERE id=? AND account_id=?", (merge_id, account_id))
 
     async def rename(self, account_id: str, situation_id: str, label: str) -> None:
         await self.db.execute(

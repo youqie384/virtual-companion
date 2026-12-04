@@ -127,7 +127,9 @@ class PolicyEngine:
         channel = _pick(json.loads(policy["channel_prior"]), policy["explore_rate"], caps)
         tone = _pick(json.loads(policy["tone_prior"]), policy["explore_rate"],
                      {"gentle", "concise", "playful"})
-        situation = await self.db.fetchone("SELECT label FROM situations WHERE id=?", (situation_id,))
+        situation = await self.db.fetchone(
+            "SELECT label FROM situations WHERE id=? AND account_id=?", (situation_id, account_id)
+        )
         hour = datetime.fromtimestamp(ts / 1000, tz=ZoneInfo(tz)).hour
         text = await self.compose_text(state, situation["label"] if situation else None, tone, hour)
         intent_id = ulid(ts)

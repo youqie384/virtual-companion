@@ -178,7 +178,8 @@ def create_app(runtime: Runtime) -> FastAPI:
         policies = await runtime.db.fetchall(
             "SELECT p.situation_id, p.weight, p.channel_prior, p.tone_prior, p.ignore_streak,"
             " p.silence_until_ms, s.label, s.sample_count, s.weight AS situation_weight"
-            " FROM policies p JOIN situations s ON s.id=p.situation_id WHERE p.account_id=?"
+            " FROM policies p JOIN situations s ON s.id=p.situation_id AND s.account_id=p.account_id"
+            " WHERE p.account_id=?"
             " ORDER BY s.sample_count DESC",
             (account_id,),
         )

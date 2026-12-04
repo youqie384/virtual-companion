@@ -533,3 +533,78 @@ async def test_dev_endpoints_are_removed(tmp_path):
     app = create_app(rt)
     paths = {route.path for route in app.routes}
     assert not any(path.startswith("/api/v1/dev") for path in paths)
+
+
+async def test_situations_and_policies_are_account_scoped(tmp_path):
+    rt = await make_runtime(tmp_path)
+    other = "acc_other"
+    await rt.db.execute(
+        "INSERT INTO accounts(id, created_at_ms, status, tz, hmac_key) VALUES (?,?,'active',?,?)",
+        (other, now_ms(), "Asia/Shanghai", b"other-key"),
+    )
+    await rt.situations.ensure_default(rt.account_id, rt.features.version)
+    await rt.situations.ensure_default(other, rt.features.version)
+
+    rows = await rt.db.fetchall(
+        "SELECT account_id FROM situations WHERE id='sit_default' ORDER BY account_id"
+    )
+    assert {row["account_id"] for row in rows} == {other, rt.account_id}
+
+    await rt.db.execute(
+        "UPDATE policies SET weight=0.9 WHERE account_id=? AND situation_id='sit_default'", (other,)
+    )
+    first = await rt.db.fetchone(
+        "SELECT weight FROM policies WHERE account_id=? AND situation_id='sit_default'", (rt.account_id,)
+    )
+    assert first["weight"] != 0.9
+
+    await rt.situations.rename(other, "sit_default", "他人的默认")
+    first = await rt.db.fetchone(
+        "SELECT label FROM situations WHERE account_id=? AND id='sit_default'", (rt.account_id,)
+    )
+    second = await rt.db.fetchone(
+        "SELECT label FROM situations WHERE account_id=? AND id='sit_default'", (other,)
+    )
+    assert second["label"] == "他人的默认"
+    assert first["label"] != "他人的默认"
+
+
+async def _add_routing_device(rt: Runtime, device_id: str, form_factor: str,
+                              caps: tuple[str, ...], presence: str = "online",
+                              last_seen_ms: int | None = None) -> None:
+    await rt.db.execute(
+        "INSERT INTO devices(id, account_id, form_factor, fw, last_seen_ms, clock_confident, created_at_ms)"
+        " VALUES (?,?,?,?,?,1,?)",
+        (device_id, rt.account_id, form_factor, "test", last_seen_ms or now_ms(), now_ms()),
+    )
+    for cap in caps:
+        await rt.db.execute(
+            "INSERT INTO capabilities(device_id, capability) VALUES (?,?)", (device_id, cap)
+        )
+    if presence:
+        await rt.db.execute(
+            "INSERT INTO presence(device_id, account_id, state, updated_at_ms) VALUES (?,?,?,?)",
+            (device_id, rt.account_id, presence, now_ms()),
+        )
+
+
+async def test_routing_prefers_capable_device(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await _add_routing_device(rt, "dev_phone", "phone", ("notification", "usage.app"))
+    await _add_routing_device(rt, "dev_wear", "wearable", ("notification",))
+    assert await rt.routing.pick(rt.account_id, "sit_default", {"usage.app"}) == "dev_phone"
+    assert await rt.routing.pick(rt.account_id, "sit_default", {"speech.tts"}) is None
+
+
+async def test_routing_tie_breaks_to_lower_intrusion(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await _add_routing_device(rt, "dev_phone", "phone", ("notification",))
+    await _add_routing_device(rt, "dev_wear", "wearable", ("notification",))
+    assert await rt.routing.pick(rt.account_id, "sit_default") == "dev_wear"
+
+
+async def test_routing_skips_stale_devices(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await _add_routing_device(rt, "dev_old", "phone", ("notification",), presence="offline",
+                              last_seen_ms=now_ms() - 60 * 60 * 1000)
+    assert await rt.routing.pick(rt.account_id, "sit_default") is None
