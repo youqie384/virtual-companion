@@ -48,9 +48,10 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 async def embed_text(settings, text: str) -> list[float]:
-    """优先用 OpenAI 兼容 /embeddings；不可用或维度异常时退回本地向量。"""
+    """优先用 OpenAI 兼容 /embeddings；未配置向量模型、失败或维度异常时退回本地向量。"""
     base = getattr(settings, "llm_base_url", None)
-    if base:
+    embed_model = getattr(settings, "llm_embed_model", "")
+    if base and embed_model:
         try:
             headers = {}
             if getattr(settings, "llm_api_key", None):
@@ -59,7 +60,7 @@ async def embed_text(settings, text: str) -> list[float]:
                 response = await client.post(
                     f"{base.rstrip('/')}/embeddings",
                     headers=headers,
-                    json={"model": settings.llm_embed_model, "input": text[:4000]},
+                    json={"model": embed_model, "input": text[:4000]},
                 )
                 response.raise_for_status()
                 vector = response.json()["data"][0]["embedding"]

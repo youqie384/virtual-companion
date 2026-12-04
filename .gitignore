@@ -3,6 +3,7 @@
 .venv/
 data/
 *.log
+.env*
 
 # python
 __pycache__/
