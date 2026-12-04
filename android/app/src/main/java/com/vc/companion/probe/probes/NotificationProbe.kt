@@ -32,6 +32,7 @@ class NotificationProbe(
 
     /** 由 NotificationListenerService 把事件交给探针，探针只负责事件化。 */
     fun onNotification(sbn: StatusBarNotification) {
+        if (!running || pausedByPolicy) return
         if (sbn.packageName == context.packageName) return
         val notification = sbn.notification
         if (notification.flags and Notification.FLAG_ONGOING_EVENT != 0) return

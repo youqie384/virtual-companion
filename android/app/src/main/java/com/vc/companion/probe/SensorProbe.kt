@@ -105,6 +105,8 @@ abstract class SensorProbe(
         durationMs: Long = 0,
         confidence: Float = 1f,
     ) {
+        // 关闭或低电量暂停后，事件驱动探针仍可能收到系统回调；必须在这里守住。
+        if (!running || pausedByPolicy) return
         pipeline.emit(type, attrs, durationMs, confidence)
         lastEventMs = System.currentTimeMillis()
     }

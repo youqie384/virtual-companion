@@ -5,6 +5,7 @@ import json
 import pytest
 
 from mind.app import discovery, pairing
+from mind.app.api import create_app
 from mind.app.config import Settings
 from mind.app.dialogue import Dialogue
 from mind.app.ids import now_ms, ulid
@@ -411,3 +412,124 @@ async def test_evaluation_ignores_budget_silence(tmp_path):
     result = await rt.evaluation.run(rt.account_id)
     assert result["mn"] == 0
     assert result["nr"] == 0
+
+
+async def test_evaluation_consumes_incrementally(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    for index in range(4):
+        await _add_proposal(rt, now - 3600_000 + index * 1000, 2)
+    first = await rt.evaluation.run(rt.account_id)
+    assert first["delta"]["cd"] == 4
+    assert (first["cd"], first["fa"]) == (4, 0)
+
+    second = await rt.evaluation.run(rt.account_id)
+    assert second["delta"] == {"cd": 0, "fa": 0, "mn": 0, "nr": 0, "unseen": 0}
+    assert second["gate_after"] == first["gate_after"]
+    consumed = await rt.db.fetchone("SELECT COUNT(*) AS c FROM evaluation_consumed")
+    assert consumed["c"] == 4
+
+    for index in range(4):
+        await _add_proposal(rt, now - 1800_000 + index * 1000, 2)
+    third = await rt.evaluation.run(rt.account_id)
+    assert third["delta"]["cd"] == 4
+    assert third["cd"] == 8
+
+
+async def test_expired_without_delivery_is_unseen(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    expired = now - 60_000
+    unseen_decision = ulid(expired)
+    unseen_intent = ulid(expired + 1)
+    await rt.db.execute(
+        "INSERT INTO policy_decisions(id, account_id, ts_ms, situation_id, state_id, device_id, proposed,"
+        " reason, score, availability, intent_id) VALUES (?,?,?,?,?,?,1,'intent_created',0.6,'open',?)",
+        (unseen_decision, rt.account_id, expired, "sit_default", "st", "dev_test", unseen_intent),
+    )
+    await rt.db.execute(
+        "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone, channel,"
+        " priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms, scheduled_at_ms)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (unseen_intent, rt.account_id, "sit_default", "st", "dev_test", "NOTIFY", "过期提案", "gentle",
+         "notification", 5, expired + 600, unseen_intent, "[]", "expired", expired, expired),
+    )
+    sent_decision = ulid(expired + 10)
+    sent_intent = ulid(expired + 11)
+    await rt.db.execute(
+        "INSERT INTO policy_decisions(id, account_id, ts_ms, situation_id, state_id, device_id, proposed,"
+        " reason, score, availability, intent_id) VALUES (?,?,?,?,?,?,1,'intent_created',0.6,'open',?)",
+        (sent_decision, rt.account_id, expired + 10, "sit_default", "st", "dev_test", sent_intent),
+    )
+    await rt.db.execute(
+        "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone, channel,"
+        " priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms, sent_at_ms,"
+        " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sent_intent, rt.account_id, "sit_default", "st", "dev_test", "NOTIFY", "已投递提案", "gentle",
+         "notification", 5, expired + 600, sent_intent, "[]", "expired", expired + 10, expired + 20,
+         expired + 10),
+    )
+    result = await rt.evaluation.run(rt.account_id)
+    assert result["delta"]["unseen"] == 1
+    assert result["delta"]["fa"] == 1
+
+
+async def test_reset_gate_is_persistent(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    await _add_proposal(rt, now - 3600_000, 2)
+    for index in range(7):
+        await _add_proposal(rt, now - 3500_000 + index * 1000, 3)
+    raised = await rt.evaluation.run(rt.account_id)
+    assert raised["gate_after"] > 0.30
+
+    gate = await rt.evaluation.reset_gate(rt.account_id)
+    assert gate == pytest.approx(0.30)
+    again = await rt.evaluation.run(rt.account_id)
+    assert again["gate_after"] == pytest.approx(0.30)
+    assert again["delta"] == {"cd": 0, "fa": 0, "mn": 0, "nr": 0, "unseen": 0}
+
+
+async def test_purge_removes_evaluation_residue(tmp_path):
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    await rt.db.execute(
+        "INSERT INTO policy_decisions(id, account_id, ts_ms, proposed, reason, score)"
+        " VALUES (?,?,?,0,'below_gate',0.1)",
+        (ulid(now), rt.account_id, now),
+    )
+    await rt.db.execute(
+        "INSERT INTO evaluation_runs(id, account_id, ts_ms, window_days, episodes, cd, fa, mn, nr,"
+        " precision, recall, f1, accuracy, false_alarm_rate, gate_before, gate_after)"
+        " VALUES (?,?,?,14,0,0,0,0,0,0,0,0,0,0,0.3,0.3)",
+        (ulid(now + 1), rt.account_id, now),
+    )
+    await rt.db.execute(
+        "INSERT INTO evaluation_consumed(decision_id, account_id, decision_ts_ms, evaluated_at_ms, quadrant)"
+        " VALUES (?,?,?,?, 'nr')",
+        (ulid(now + 2), rt.account_id, now, now),
+    )
+    await rt.db.execute(
+        "INSERT INTO evaluation_state(account_id, updated_at_ms) VALUES (?,?)",
+        (rt.account_id, now),
+    )
+    await rt.db.execute(
+        "INSERT INTO kv(k,v) VALUES (?,?)", (f"eval_gate:{rt.account_id}", "0.5")
+    )
+    await rt.db.execute(
+        "UPDATE accounts SET status='deleting', deleted_at_ms=? WHERE id=?",
+        (now - 31 * 86400 * 1000, rt.account_id),
+    )
+    assert await rt.memory.purge_expired_accounts(now) == 1
+    for table in ("policy_decisions", "evaluation_runs", "evaluation_consumed", "evaluation_state"):
+        row = await rt.db.fetchone(f"SELECT COUNT(*) AS c FROM {table}")
+        assert row["c"] == 0
+    row = await rt.db.fetchone("SELECT COUNT(*) AS c FROM kv")
+    assert row["c"] == 0
+
+
+async def test_dev_endpoints_are_removed(tmp_path):
+    rt = Runtime(settings(tmp_path))
+    app = create_app(rt)
+    paths = {route.path for route in app.routes}
+    assert not any(path.startswith("/api/v1/dev") for path in paths)

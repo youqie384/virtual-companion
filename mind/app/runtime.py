@@ -207,6 +207,14 @@ class Runtime:
                 await self.db.execute(
                     "DELETE FROM policy_decisions WHERE ts_ms<?", (now - 30 * 86400 * 1000,)
                 )
+                # D3：评测快照保留 180 天，与 policy_decisions 的 30 天分开。
+                await self.db.execute(
+                    "DELETE FROM evaluation_runs WHERE ts_ms<?", (now - 180 * 86400 * 1000,)
+                )
+                await self.db.execute(
+                    "DELETE FROM evaluation_consumed WHERE evaluated_at_ms<?",
+                    (now - 180 * 86400 * 1000,),
+                )
                 await self.memory.purge()
                 await self.memory.purge_expired_accounts(now)
             except Exception:

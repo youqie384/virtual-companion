@@ -102,7 +102,7 @@ class MotionProbe(
         if (granted) {
             runCatching {
                 ActivityRecognition.getClient(context)
-                    .requestActivityUpdates(60_000, pendingIntent())
+                    .requestActivityUpdates(settings.probeIntervalMs(id, 60_000), pendingIntent())
                 activityRequested = true
             }.onFailure { markError(it) }
         }

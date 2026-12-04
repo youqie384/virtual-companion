@@ -50,6 +50,7 @@ class AudioProbe(
     }
 
     override fun onStart() {
+        val interval = settings.probeIntervalMs(id, 5_000)
         job = scope.launch {
             var record: AudioRecord? = null
             try {
@@ -71,11 +72,11 @@ class AudioProbe(
                         val db = if (rms <= 1e-6) -100.0 else 20 * log10(rms / 32768.0)
                         emit(
                             "audio.energy",
-                            mapOf("db" to db.toInt().toString(), "window" to "5000"),
+                            mapOf("db" to db.toInt().toString(), "window" to interval.toString()),
                             confidence = 0.6f,
                         )
                     }
-                    delay(5_000)
+                    delay(interval)
                 }
             } catch (error: Exception) {
                 markError(error)

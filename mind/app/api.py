@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
@@ -42,25 +43,22 @@ class OnboardingBody(BaseModel):
     answers: dict[str, str]
 
 
-class DevIntentBody(BaseModel):
-    pass
-
-
 def create_app(runtime: Runtime) -> FastAPI:
     app = FastAPI(title="Virtual Companion Mind", version="port.v1")
     app.state.runtime = runtime
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=list(runtime.settings.cors_origins),
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+        allow_credentials=False,
     )
 
     async def identity(authorization: str | None = Header(default=None)) -> dict:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
         token = authorization.split(" ", 1)[1].strip()
-        if token == runtime.settings.dev_token:
+        if hmac.compare_digest(token, runtime.settings.dev_token):
             return {"account_id": runtime.account_id, "actor": "user", "device_id": None}
         info = await pairing.verify_device_token(runtime.db, token)
         if not info:
@@ -126,7 +124,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     async def chat_ws(websocket: WebSocket):
         await websocket.accept()
         token = websocket.query_params.get("token", "")
-        if token == runtime.settings.dev_token:
+        if hmac.compare_digest(token, runtime.settings.dev_token):
             account_id = runtime.account_id
         else:
             info = await pairing.verify_device_token(runtime.db, token)
@@ -158,9 +156,11 @@ def create_app(runtime: Runtime) -> FastAPI:
             "history": await runtime.evaluation.history(account_id, 10),
         }
 
-    @app.post("/api/v1/dev/evaluation")
-    async def dev_evaluation(ident: dict = Depends(identity)):
-        return await runtime.evaluation.run(ident["account_id"])
+    @app.post("/api/v1/evaluation/rollback")
+    async def evaluation_rollback(ident: dict = Depends(require_user)):
+        """闸值回滚入口：把自适应闸值恢复到默认值，并持久化。"""
+        gate = await runtime.evaluation.reset_gate(ident["account_id"])
+        return {"gate": gate, "reset": True}
 
     @app.get("/api/v1/budget")
     async def budget(ident: dict = Depends(identity)):
@@ -263,21 +263,6 @@ def create_app(runtime: Runtime) -> FastAPI:
             await runtime.memory.add(account_id, f"最近在意的事：{answers['goals']}")
         await log(runtime.db, account_id, ident["actor"], "trait.onboarding", "trait_profile", account_id)
         return {"ok": True}
-
-    @app.post("/api/v1/dev/intent")
-    async def dev_intent(ident: dict = Depends(identity)):
-        intent = await runtime.force_intent(ident["account_id"])
-        if not intent:
-            raise HTTPException(409, "no state available; wait for events or use fake_device")
-        return intent
-
-    @app.post("/api/v1/dev/discovery")
-    async def dev_discovery(ident: dict = Depends(require_user)):
-        return {"results": await runtime.run_discovery_now()}
-
-    @app.post("/api/v1/dev/policy")
-    async def dev_policy(ident: dict = Depends(require_user)):
-        return {"created": await runtime.run_policy_once()}
 
     @app.post("/api/v1/account/delete")
     async def delete_account(ident: dict = Depends(require_user)):

@@ -143,11 +143,6 @@ class ApiClient(private val store: SettingsStore) {
         )
     }
 
-    suspend fun triggerIntent(): String = withContext(Dispatchers.IO) {
-        val response = execute(authRequest("/api/v1/dev/intent").post("{}".toRequestBody(jsonType)).build())
-        response.optString("text")
-    }
-
     suspend fun evaluation(): EvaluationView? = withContext(Dispatchers.IO) {
         val response = execute(authRequest("/api/v1/evaluation").get().build())
         val latest = response.optJSONObject("latest") ?: return@withContext null

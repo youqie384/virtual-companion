@@ -30,7 +30,10 @@ class Learning:
             return
         await self.db.execute("UPDATE intents SET status='acked' WHERE id=?", (intent_id,))
 
-        policy = await self.db.fetchone("SELECT * FROM policies WHERE situation_id=?", (intent["situation_id"],))
+        policy = await self.db.fetchone(
+            "SELECT * FROM policies WHERE situation_id=? AND account_id=?",
+            (intent["situation_id"], account_id),
+        )
         if policy:
             weight = max(0.05, min(1.0, policy["weight"] + ALPHA * (reward - policy["weight"])))
             channel_prior = json.loads(policy["channel_prior"])
@@ -53,9 +56,9 @@ class Learning:
                 await log(self.db, account_id, "user", "intent.complained", "intent", intent_id)
             await self.db.execute(
                 "UPDATE policies SET weight=?, silence_until_ms=?, ignore_streak=?, channel_prior=?,"
-                " tone_prior=?, updated_at_ms=? WHERE situation_id=?",
+                " tone_prior=?, updated_at_ms=? WHERE situation_id=? AND account_id=?",
                 (weight, silence_until, ignore_streak, json.dumps(channel_prior, ensure_ascii=False),
-                 json.dumps(tone_prior, ensure_ascii=False), now_ms(), intent["situation_id"]),
+                 json.dumps(tone_prior, ensure_ascii=False), now_ms(), intent["situation_id"], account_id),
             )
 
         await self.db.execute(

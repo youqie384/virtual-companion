@@ -165,17 +165,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerIntent() {
-        viewModelScope.launch {
-            try {
-                val text = api.triggerIntent()
-                _state.value = _state.value.copy(message = "已生成：${text.take(40)}")
-            } catch (error: Exception) {
-                _state.value = _state.value.copy(message = error.message ?: "生成失败")
-            }
-        }
-    }
-
     fun renameSituation(situationId: String, label: String) {
         viewModelScope.launch {
             runCatching { api.renameSituation(situationId, label) }

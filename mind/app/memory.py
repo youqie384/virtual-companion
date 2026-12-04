@@ -61,15 +61,29 @@ class MemoryStore:
         count = 0
         for row in rows:
             account_id = row["id"]
+            await self.db.execute(
+                "DELETE FROM capabilities WHERE device_id IN"
+                " (SELECT id FROM devices WHERE account_id=?)",
+                (account_id,),
+            )
             for table in (
                 "events", "states", "situations", "policies", "intents", "feedback", "memories",
                 "commitments", "messages", "conversations", "signal_weights", "signal_candidates",
                 "signal_weights_history", "trait_profiles", "preference_seeds", "budget_ledger",
-                "capabilities", "presence", "devices", "device_credentials", "event_payload_cache",
-                "event_catalog", "dedupe",
+                "presence", "devices", "device_credentials", "event_payload_cache",
+                "event_catalog", "dedupe", "policy_decisions", "evaluation_runs",
+                "evaluation_consumed", "evaluation_state", "pairing_sessions", "feature_stats",
+                "audit_log",
             ):
                 column = "account_id"
                 await self.db.execute(f"DELETE FROM {table} WHERE {column}=?", (account_id,))
+            for key in (
+                f"eval_gate:{account_id}",
+                f"eval_last_ms:{account_id}",
+                f"discovery_last:{account_id}",
+                f"eval_cursor:{account_id}",
+            ):
+                await self.db.execute("DELETE FROM kv WHERE k=?", (key,))
             await self.db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
             count += 1
         return count

@@ -329,7 +329,7 @@ private fun ChatScreen(state: UiState, vm: MainViewModel) {
         if (state.messages.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    "还没有对话。\n先和她说句话，或到「状态」里让她主动说一句。",
+                    "还没有对话。\n先和她说句话，或等她根据处境主动开口。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -432,6 +432,14 @@ private fun DiscoveryScreen(state: UiState, vm: MainViewModel) {
         state.evaluation?.let { evaluation ->
             item { SectionTitle("主动开口评测") }
             item { EvaluationCard(evaluation) }
+            item {
+                Text(
+                    "说明：NR 由长期静默样本累积，样本越多 accuracy / 误报率会越显得好看；" +
+                        "请优先看 Precision / Recall 与闸值曲线。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } ?: item {
             EmptyHint("评测样本还不够。等她按策略主动开口几次、你给出反馈后，这里会出现 CD / FA / MN / NR 四象限。")
         }
@@ -711,7 +719,6 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.refresh() }) { Text("刷新") }
-            OutlinedButton(onClick = { vm.triggerIntent() }) { Text("让她说一句") }
         }
         OutlinedButton(onClick = { vm.unpair() }) { Text("解除配对") }
 

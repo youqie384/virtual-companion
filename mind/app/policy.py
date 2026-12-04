@@ -7,13 +7,15 @@ from zoneinfo import ZoneInfo
 
 from .audit import log
 from .db import Database
-from .evaluation import get_gate
+from .evaluation import POLICY_VERSION, get_gate
 from .ids import now_ms, ulid
 
 GLOBAL_DAILY_CAP = 6
 SITUATION_DAILY_CAP = 2
 DEDUPE_WINDOW_MS = 30 * 60 * 1000
 INTENT_TTL_MS = 10 * 60 * 1000
+# 闸下探索：避免高闸值与低提案量互相锁定，形成样本饥饿。
+EXPLORE_UNDER_GATE = 0.05
 
 TONE_PREFIX = {
     "gentle": "",
@@ -103,7 +105,9 @@ class PolicyEngine:
         with_reason: bool = False,
     ):
         ts = at or now_ms()
-        policy = await self.db.fetchone("SELECT * FROM policies WHERE situation_id=?", (situation_id,))
+        policy = await self.db.fetchone(
+            "SELECT * FROM policies WHERE situation_id=? AND account_id=?", (situation_id, account_id)
+        )
         if not policy:
             return (None, "no_policy") if with_reason else None
         account = await self.db.fetchone("SELECT tz FROM accounts WHERE id=?", (account_id,))
@@ -172,13 +176,17 @@ class PolicyEngine:
         score: float,
         availability: str | None,
         intent_id: str | None = None,
+        gate: float = 0.0,
+        weight: float = 0.0,
     ) -> None:
         await self.db.execute(
             "INSERT INTO policy_decisions(id, account_id, ts_ms, situation_id, state_id, device_id,"
-            " proposed, reason, score, availability, intent_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " proposed, reason, score, availability, intent_id, policy_version, gate, weight)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 ulid(ts), account_id, ts, situation_id, state_id, device_id,
                 1 if proposed else 0, reason, round(score, 4), availability, intent_id,
+                POLICY_VERSION, round(gate, 4), round(weight, 4),
             ),
         )
 
@@ -186,7 +194,9 @@ class PolicyEngine:
         """ProactiveAgent 口径的开口决策：留下提案或静默的理由，供评测回路归因。"""
         ts = now_ms()
         availability = state.get("availability")
-        policy = await self.db.fetchone("SELECT * FROM policies WHERE situation_id=?", (situation_id,))
+        policy = await self.db.fetchone(
+            "SELECT * FROM policies WHERE situation_id=? AND account_id=?", (situation_id, account_id)
+        )
         if not policy:
             await self._log_decision(account_id, ts, situation_id, state.get("id"), device_id,
                                      False, "no_policy", 0.0, availability)
@@ -199,24 +209,29 @@ class PolicyEngine:
         score = max(0.0, min(1.0, weight))
         if policy["silence_until_ms"] > ts:
             await self._log_decision(account_id, ts, situation_id, state.get("id"), device_id,
-                                     False, "silence_until", score, availability)
+                                     False, "silence_until", score, availability, gate=0.0, weight=weight)
             return None
         gate = await get_gate(self.db, account_id)
+        explored = False
         if score < gate:
+            explored = random.random() < EXPLORE_UNDER_GATE
+            if not explored:
+                await self._log_decision(account_id, ts, situation_id, state.get("id"), device_id,
+                                         False, "below_gate", score, availability, gate=gate, weight=weight)
+                return None
+        if not explored and random.random() > score:
             await self._log_decision(account_id, ts, situation_id, state.get("id"), device_id,
-                                     False, "below_gate", score, availability)
-            return None
-        if random.random() > score:
-            await self._log_decision(account_id, ts, situation_id, state.get("id"), device_id,
-                                     False, "probability_gate", score, availability)
+                                     False, "probability_gate", score, availability, gate=gate, weight=weight)
             return None
         intent, reason = await self.create_intent(
             account_id, device_id, situation_id, state, with_reason=True
         )
+        if intent is not None and explored:
+            reason = "explore_under_gate"
         await self._log_decision(
             account_id, ts, situation_id, state.get("id"), device_id,
             intent is not None, reason, score, availability,
-            intent["id"] if intent else None,
+            intent["id"] if intent else None, gate=gate, weight=weight,
         )
         return intent
 

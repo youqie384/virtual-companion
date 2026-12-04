@@ -1,7 +1,12 @@
 package com.vc.companion.probe
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.vc.companion.core.SettingsStore
 import com.vc.companion.pipeline.EventPipeline
 import com.vc.companion.port.v1.SensorCapability
@@ -18,6 +23,11 @@ class ProbeManager(
     private val probes = LinkedHashMap<String, SensorProbe>()
     private var batteryPct: Int = 100
     private var charging: Boolean = true
+    private var batteryWatching = false
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = applyBatteryIntent(intent)
+    }
 
     fun register(probe: SensorProbe) {
         probes[probe.id] = probe
@@ -30,12 +40,45 @@ class ProbeManager(
 
     fun startAll() {
         probes.values.forEach { probe ->
-            if (isEnabled(probe.id)) probe.start()
+            if (isEnabled(probe.id) && !isLowBatterySensitive(probe)) probe.start()
         }
     }
 
     fun stopAll() {
         probes.values.forEach { it.stop() }
+        stopBatteryWatch()
+    }
+
+    private fun isLowBatterySensitive(probe: SensorProbe): Boolean =
+        probe.batterySensitive && !charging && batteryPct <= settings.batteryFloorPct
+
+    /** MED-3：电量策略不依赖 EnvProbe 是否被用户关闭。 */
+    fun startBatteryWatch() {
+        if (batteryWatching) return
+        ContextCompat.registerReceiver(
+            context,
+            batteryReceiver,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        batteryWatching = true
+        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::applyBatteryIntent)
+    }
+
+    fun stopBatteryWatch() {
+        if (!batteryWatching) return
+        runCatching { context.unregisterReceiver(batteryReceiver) }
+        batteryWatching = false
+    }
+
+    private fun applyBatteryIntent(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, batteryPct)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val pct = (level * 100 / scale).coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        onBatteryChanged(pct, isCharging)
     }
 
     fun setEnabled(id: String, enabled: Boolean) {
@@ -45,7 +88,11 @@ class ProbeManager(
         } else {
             settings.setProbeEnabled(id, enabled)
         }
-        if (enabled) probe.start() else probe.stop()
+        if (enabled) {
+            if (!isLowBatterySensitive(probe)) probe.start()
+        } else {
+            probe.stop()
+        }
     }
 
     fun statuses(): List<ProbeStatus> = probes.values.map {
@@ -71,7 +118,9 @@ class ProbeManager(
             probes.values.forEach { it.pauseForBattery() }
         } else {
             probes.values.forEach {
-                if (isEnabled(it.id)) it.resumeFromBattery()
+                if (isEnabled(it.id)) {
+                    if (it.pausedByPolicy) it.resumeFromBattery() else it.start()
+                }
             }
         }
     }
@@ -87,16 +136,28 @@ class ProbeManager(
                 key == "battery_floor_pct" -> {
                     raw.toIntOrNull()?.let {
                         settings.batteryFloorPct = it
-                        applied[key] = it.toString()
+                        applied[key] = settings.batteryFloorPct.toString()
                         onBatteryChanged(batteryPct, charging)
                     }
                 }
                 key.startsWith("probe.") && key.endsWith(".enabled") -> {
                     val id = key.removePrefix("probe.").removeSuffix(".enabled")
                     if (probes.containsKey(id)) {
-                        val enabled = raw.lowercase() in setOf("1", "true", "on", "yes")
-                        setEnabled(id, enabled)
-                        applied[key] = enabled.toString()
+                        val enabled = when (raw.lowercase()) {
+                            "1", "true", "on", "yes" -> true
+                            "0", "false", "off", "no" -> false
+                            else -> null
+                        }
+                        if (enabled == null) {
+                            applied[key] = "ignored_invalid"
+                        } else if (id == "audio" && enabled) {
+                            // MED-5：远端只能关闭麦克风采集，开启必须由本地用户操作并重新征得同意。
+                            applied[key] = "ignored_remote_enable"
+                            Log.w(TAG, "remote audio enable rejected")
+                        } else {
+                            setEnabled(id, enabled)
+                            applied[key] = enabled.toString()
+                        }
                     }
                 }
                 key.startsWith("probe.") && key.endsWith(".interval_ms") -> {
@@ -104,13 +165,24 @@ class ProbeManager(
                     if (probes.containsKey(id)) {
                         raw.toLongOrNull()?.let {
                             settings.setProbeIntervalMs(id, it)
-                            applied[key] = it.toString()
+                            applied[key] = settings.probeIntervalMs(id, it).toString()
                         }
                     }
                 }
             }
         }
-        if (applied.isNotEmpty()) Log.i(TAG, "probe config applied: $applied")
+        if (applied.isNotEmpty()) {
+            Log.i(TAG, "probe config applied: $applied")
+            // MED-6：配置变更作为普通事件上行，服务端 ingest 会并入 audit_log。
+            applied.forEach { (key, value) ->
+                val probeId = key.removePrefix("probe.").substringBefore('.')
+                pipeline.emit(
+                    "sys.probe_config",
+                    mapOf("probe" to probeId, "key" to key, "value" to value),
+                )
+            }
+            pipeline.flushAsync()
+        }
         return applied
     }
 

@@ -82,6 +82,9 @@ class CompanionService : Service() {
         manager.register(AudioProbe(this, built, settings))
         probeManager = manager
         AppGraph.probes = manager
+        // MED-2：采集不依赖 MQTT 是否连通；断网期间先写本地缓冲。
+        manager.startBatteryWatch()
+        manager.startAll()
 
         val mqtt = MqttPort(settings, AppGraph.db, built) { manager.manifestSensors() }
         mqtt.configHandler = { manager.applyConfig(it) }
@@ -103,7 +106,6 @@ class CompanionService : Service() {
         executor = intentExecutor
         AppGraph.mqtt = mqtt
         mqtt.connect()
-
         loops += scope.launch {
             while (isActive) {
                 delay(15_000)
