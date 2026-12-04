@@ -63,7 +63,7 @@ class NotificationProbe(
             val key = android.util.Base64.decode(keyB64, android.util.Base64.DEFAULT)
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(key, "HmacSHA256"))
-            mac.doFinal(value.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
+            mac.doFinal(value.toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
         }.getOrNull()
     }
 }

@@ -530,12 +530,12 @@ private fun EvaluationCard(view: EvaluationView) {
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                "开口闸值 ${"%.2f".format(view.gate)} · 窗口 ${view.windowDays} 天 · " +
+                "开口闸值 ${"%.2f".format(view.gate)} · 增量评测 · " +
                     "误报率 ${"%.0f".format(view.falseAlarmRate * 100)}%",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (view.episodes < 8) {
+            if (view.cd + view.fa < 8) {
                 Text(
                     "样本不足 8 个提案，闸值暂不调整。",
                     style = MaterialTheme.typography.labelSmall,

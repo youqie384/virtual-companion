@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 仅 debug 构建：模拟器经 10.0.2.2 访问本机 HTTP。 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
