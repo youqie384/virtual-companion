@@ -46,24 +46,27 @@ class Settings:
         return self.mqtt_use_tls
 
 
-def _load_dev_token(data_dir: Path) -> tuple[str, Path]:
-    """不提供默认凭据：未显式配置时每次启动生成新令牌，并写入仅本人可读的文件供 CLI 使用。"""
+def _load_dev_token(data_dir: Path, rotate: bool) -> tuple[str, Path]:
+    """服务进程启动时轮换令牌；只读进程（CLI/测试）复用现有文件，避免把运行实例的令牌改掉。"""
     configured = os.environ.get("MIND_DEV_TOKEN")
     token_path = Path(_env("MIND_DEV_TOKEN_FILE", str(data_dir / "dev_token")))
     if configured:
         return configured, token_path
+    if not rotate and token_path.exists():
+        return token_path.read_text(encoding="utf-8").strip(), token_path
     token = secrets.token_urlsafe(32)
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(token, encoding="utf-8")
-    os.chmod(token_path, 0o600)
+    if rotate:
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text(token, encoding="utf-8")
+        os.chmod(token_path, 0o600)
     return token, token_path
 
 
-def load_settings() -> Settings:
+def load_settings(rotate_token: bool = False) -> Settings:
     data_dir = Path(_env("MIND_DATA_DIR", str(DEFAULT_DATA)))
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("TZ", "Asia/Shanghai")
-    dev_token, dev_token_file = _load_dev_token(data_dir)
+    dev_token, dev_token_file = _load_dev_token(data_dir, rotate_token)
     cors = tuple(
         origin.strip()
         for origin in _env("MIND_CORS_ORIGINS", "").split(",")

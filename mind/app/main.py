@@ -12,7 +12,7 @@ from .runtime import Runtime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
-_SETTINGS = load_settings()
+_SETTINGS = load_settings(rotate_token=True)
 
 
 def build() -> FastAPI:
