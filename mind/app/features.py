@@ -276,18 +276,39 @@ class Rhythm(_Base):
 
 
 class DiscoveredSignal:
-    """发现回路动态注册的信号：过去 30 分钟是否出现签名的某一事件类型。"""
+    """发现回路动态注册的信号：过去 30 分钟是否出现签名的模式。
 
-    version = "1"
+    签名是事件类型列表，可附带一个约束标记：
+    - `@daily:<hour>` / `@weekly:<weekday>:<hour>`：周期相位；
+    - `@pre`：前导信号（运行时与组合信号一致，关联价值由离线挖掘决定）。
+    多类型签名按“全部出现”判定。
+    """
+
+    version = "2"
 
     def __init__(self, signal_id: str, signature: list[str]):
         self.id = f"discovered.{signal_id}"
         self.signal_id = signal_id
         self.signature = [s for s in signature if s]
+        self.types = [s for s in self.signature if not s.startswith("@")]
+        daily = next((s for s in self.signature if s.startswith("@daily:")), None)
+        weekly = next((s for s in self.signature if s.startswith("@weekly:")), None)
+        self.daily_hour = int(daily.split(":")[1]) if daily else None
+        self.weekly_phase: tuple[int, int] | None = None
+        if weekly:
+            _, weekday, hour = weekly.split(":")
+            self.weekly_phase = (int(weekday), int(hour))
 
     def extract(self, window: Window) -> FeatureValue | None:
-        hits = [e for e in window.events if e.type in self.signature]
+        moment = datetime.fromtimestamp(window.now_ms / 1000, tz=window.tz)
+        if self.daily_hour is not None and moment.hour != self.daily_hour:
+            return FeatureValue(self.id, 0.0, [], self.signal_id)
+        if self.weekly_phase is not None and (moment.weekday(), moment.hour) != self.weekly_phase:
+            return FeatureValue(self.id, 0.0, [], self.signal_id)
+        hits = [e for e in window.events if e.type in self.types]
         if not hits:
+            return FeatureValue(self.id, 0.0, [], self.signal_id)
+        if len(self.types) > 1 and {e.type for e in hits} != set(self.types):
             return FeatureValue(self.id, 0.0, [], self.signal_id)
         return FeatureValue(self.id, 1.0, [hits[-1].id], self.signal_id)
 

@@ -302,6 +302,202 @@ async def test_discovery_requires_holdout_and_caps(tmp_path):
     assert any(extractor.id.startswith("discovered.") for extractor in rt.features.all())
 
 
+async def test_discovery_mines_combo_signals(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+
+    monkeypatch.setattr(discovery, "MIN_EXPOSURE", 5)
+    monkeypatch.setattr(discovery, "MIN_SUPPORT", 2)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_EXPOSURE", 3)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_SUPPORT", 2)
+    monkeypatch.setattr(discovery, "MIN_COMBO_BUCKET_SUPPORT", 2)
+
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    day = 86400 * 1000
+    tz = ZoneInfo("Asia/Shanghai")
+
+    async def add_event(event_type: str, ts: int) -> None:
+        await rt.db.execute(
+            "INSERT INTO events(id, account_id, device_id, ts_ms, type, attrs_json, confidence,"
+            " local_ctx, path, ingested_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (ulid(ts), rt.account_id, "dev_test", ts, event_type, "{}", 1.0, "", "realtime", ts),
+        )
+
+    async def add_intent(created: int, reaction: int) -> None:
+        intent_id = ulid(created)
+        await rt.db.execute(
+            "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+            " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+            " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (intent_id, rt.account_id, "sit_default", None, "dev_test", "NOTIFY", "t", "gentle",
+             "notification", 5, created + 600000, intent_id, "[]", "acked", created, created),
+        )
+        await rt.db.execute(
+            "INSERT INTO feedback(id, account_id, intent_id, device_id, reaction, latency_ms, note, ts_ms)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (ulid(created + 1), rt.account_id, intent_id, "dev_test", reaction, 1000, "", created + 2000),
+        )
+
+    for day_index in range(14):
+        base = now - (14 - day_index) * day
+        for slot, hour in ((0, 10), (1, 14)):
+            created = int(datetime.fromtimestamp(base / 1000, tz=tz).replace(
+                hour=hour, minute=0, second=0, microsecond=0).timestamp() * 1000)
+            await add_event("app.chat", created - 600000)
+            await add_event("sys.screen_on", created - 600000)
+            await add_intent(created, 2)
+        decoy = int(datetime.fromtimestamp(base / 1000, tz=tz).replace(
+            hour=18, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        await add_event("app.news", decoy - 600000)
+        await add_intent(decoy, 0)
+
+    for event_type in ("app.chat", "sys.screen_on", "app.news"):
+        await rt.db.execute(
+            "INSERT INTO event_catalog(account_id, type, first_seen_ms, last_seen_ms, count, stats_json)"
+            " VALUES (?,?,?,?,?,?) ON CONFLICT(account_id, type) DO NOTHING",
+            (rt.account_id, event_type, now - 14 * day, now, 30, "{}"),
+        )
+
+    results = await rt.run_discovery_now()
+    combos = [item for item in results if item.get("kind") == "combo"]
+    assert combos, results
+    assert {"app.chat", "sys.screen_on"}.issubset(set(combos[0]["signature"]))
+    stored = await rt.db.fetchone(
+        "SELECT * FROM signal_weights WHERE account_id=? AND signature_json LIKE ?",
+        (rt.account_id, "%app.chat%"),
+    )
+    assert stored is not None
+    assert stored["weight"] <= 0.2 + 1e-6
+
+
+async def test_discovery_mines_periodic_signals(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+
+    monkeypatch.setattr(discovery, "MIN_EXPOSURE", 5)
+    monkeypatch.setattr(discovery, "MIN_SUPPORT", 2)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_EXPOSURE", 3)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_SUPPORT", 2)
+
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    day = 86400 * 1000
+    tz = ZoneInfo("Asia/Shanghai")
+
+    async def add_event(event_type: str, ts: int) -> None:
+        await rt.db.execute(
+            "INSERT INTO events(id, account_id, device_id, ts_ms, type, attrs_json, confidence,"
+            " local_ctx, path, ingested_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (ulid(ts), rt.account_id, "dev_test", ts, event_type, "{}", 1.0, "", "realtime", ts),
+        )
+
+    async def add_intent(created: int, reaction: int) -> None:
+        intent_id = ulid(created)
+        await rt.db.execute(
+            "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+            " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+            " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (intent_id, rt.account_id, "sit_default", None, "dev_test", "NOTIFY", "t", "gentle",
+             "notification", 5, created + 600000, intent_id, "[]", "acked", created, created),
+        )
+        await rt.db.execute(
+            "INSERT INTO feedback(id, account_id, intent_id, device_id, reaction, latency_ms, note, ts_ms)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (ulid(created + 1), rt.account_id, intent_id, "dev_test", reaction, 1000, "", created + 2000),
+        )
+
+    for day_index in range(14):
+        base = now - (14 - day_index) * day
+        evening = int(datetime.fromtimestamp(base / 1000, tz=tz).replace(
+            hour=21, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        await add_event("usage.app", evening - 300000)
+        await add_event("usage.app", evening - 60000)
+        await add_intent(evening, 2)
+        morning = int(datetime.fromtimestamp(base / 1000, tz=tz).replace(
+            hour=10, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        await add_intent(morning, 0)
+
+    await rt.db.execute(
+        "INSERT INTO event_catalog(account_id, type, first_seen_ms, last_seen_ms, count, stats_json)"
+        " VALUES (?,?,?,?,?,?) ON CONFLICT(account_id, type) DO NOTHING",
+        (rt.account_id, "usage.app", now - 14 * day, now, 30, "{}"),
+    )
+
+    results = await rt.run_discovery_now()
+    periodic = [item for item in results if item.get("kind") == "periodic"]
+    assert periodic, results
+    assert any("@daily:21" in item["signature"] for item in periodic)
+
+
+async def test_discovery_mines_precursor_signals(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+
+    monkeypatch.setattr(discovery, "MIN_EXPOSURE", 5)
+    monkeypatch.setattr(discovery, "MIN_SUPPORT", 2)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_EXPOSURE", 3)
+    monkeypatch.setattr(discovery, "MIN_PATTERN_SUPPORT", 2)
+
+    rt = await make_runtime(tmp_path)
+    now = now_ms()
+    day = 86400 * 1000
+    half_hour = 30 * 60 * 1000
+    tz = ZoneInfo("Asia/Shanghai")
+
+    async def add_event(event_type: str, ts: int) -> None:
+        await rt.db.execute(
+            "INSERT INTO events(id, account_id, device_id, ts_ms, type, attrs_json, confidence,"
+            " local_ctx, path, ingested_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (ulid(ts), rt.account_id, "dev_test", ts, event_type, "{}", 1.0, "", "realtime", ts),
+        )
+
+    async def add_intent(created: int, reaction: int) -> None:
+        intent_id = ulid(created)
+        await rt.db.execute(
+            "INSERT INTO intents(id, account_id, situation_id, state_id, device_id, kind, text, tone,"
+            " channel, priority, expires_at_ms, dedupe_key, evidence_json, status, created_at_ms,"
+            " scheduled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (intent_id, rt.account_id, "sit_default", None, "dev_test", "NOTIFY", "t", "gentle",
+             "notification", 5, created + 600000, intent_id, "[]", "acked", created, created),
+        )
+        await rt.db.execute(
+            "INSERT INTO feedback(id, account_id, intent_id, device_id, reaction, latency_ms, note, ts_ms)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (ulid(created + 1), rt.account_id, intent_id, "dev_test", reaction, 1000, "", created + 2000),
+        )
+
+    start = now - 14 * day
+    for day_index in range(14):
+        base = int(datetime.fromtimestamp((start + day_index * day) / 1000, tz=tz).replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        for slot in range(48):
+            ts = base + slot * half_hour
+            falling = 15 * 2 <= slot < (24 + 9) * 2
+            availability = (0.1 + (slot % 3) * 0.02) if falling else (0.5 + (slot % 5) * 0.1)
+            await rt.db.execute(
+                "INSERT INTO states(id, account_id, ts_ms, vector_json, evidence_json, feature_version,"
+                " confidence) VALUES (?,?,?,?,?,?,?)",
+                (ulid(ts), rt.account_id, ts, json.dumps({"availability": availability}), "[]", "fv:test", 0.8),
+            )
+        drop = base + 15 * 60 * 60 * 1000
+        await add_event("app.calendar", drop - 300000)
+        await add_intent(drop, 2)
+        calm = base + 10 * 60 * 60 * 1000
+        await add_intent(calm, 0)
+
+    await rt.db.execute(
+        "INSERT INTO event_catalog(account_id, type, first_seen_ms, last_seen_ms, count, stats_json)"
+        " VALUES (?,?,?,?,?,?) ON CONFLICT(account_id, type) DO NOTHING",
+        (rt.account_id, "app.calendar", now - 14 * day, now, 30, "{}"),
+    )
+
+    results = await rt.run_discovery_now()
+    precursors = [item for item in results if item.get("kind") == "precursor"]
+    assert precursors, results
+    assert ["app.calendar", "@pre"] == precursors[0]["signature"]
+
+
 async def test_pairing_flow(tmp_path):
     rt = await make_runtime(tmp_path)
     session = await pairing.create_session(rt.db, rt.account_id)
