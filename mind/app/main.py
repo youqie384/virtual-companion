@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,10 +12,11 @@ from .runtime import Runtime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
+_SETTINGS = load_settings()
+
 
 def build() -> FastAPI:
-    settings = load_settings()
-    runtime = Runtime(settings)
+    runtime = Runtime(_SETTINGS)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -35,8 +35,7 @@ app = build()
 
 
 def main() -> None:
-    settings = load_settings()
-    uvicorn.run(app, host=settings.api_host, port=settings.api_port, log_level="info")
+    uvicorn.run(app, host=_SETTINGS.api_host, port=_SETTINGS.api_port, log_level="info")
 
 
 if __name__ == "__main__":
