@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.vc.companion.core.ChatMessage
 import com.vc.companion.core.CommitmentItem
 import com.vc.companion.core.DiscoveryView
+import com.vc.companion.core.DraftItem
 import com.vc.companion.core.EvaluationView
 import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.StatusView
@@ -28,6 +29,7 @@ data class UiState(
     val evaluation: EvaluationView? = null,
     val memories: List<MemoryItem> = emptyList(),
     val commitments: List<CommitmentItem> = emptyList(),
+    val drafts: List<DraftItem> = emptyList(),
     val status: StatusView? = null,
     val chatting: Boolean = false,
 )
@@ -122,6 +124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val history = api.history()
                 val memories = runCatching { api.memories() }.getOrDefault(emptyList())
                 val commitments = runCatching { api.commitments() }.getOrDefault(emptyList())
+                val drafts = runCatching { api.drafts() }.getOrDefault(emptyList())
                 val status = runCatching { api.status() }.getOrNull()
                 val discovery = runCatching { api.discovery() }.getOrNull()
                 val evaluation = runCatching { api.evaluation() }.getOrNull()
@@ -130,6 +133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     messages = history,
                     memories = memories,
                     commitments = commitments,
+                    drafts = drafts,
                     status = status,
                     discovery = discovery,
                     evaluation = evaluation,
@@ -184,6 +188,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } catch (error: Exception) {
                 _state.value = _state.value.copy(message = error.message ?: "删除失败")
+            }
+        }
+    }
+
+    fun confirmDraft(item: DraftItem) {
+        viewModelScope.launch {
+            try {
+                api.confirmDraft(item.action, item.payloadJson, item.id)
+                _state.value = _state.value.copy(
+                    drafts = _state.value.drafts.filterNot { it.id == item.id },
+                    commitments = api.commitments(),
+                    message = "已按草稿创建",
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "确认失败")
+            }
+        }
+    }
+
+    fun cancelDraft(item: DraftItem) {
+        viewModelScope.launch {
+            try {
+                api.cancelDraft(item.id)
+                _state.value = _state.value.copy(
+                    drafts = _state.value.drafts.filterNot { it.id == item.id },
+                    message = "已取消草稿",
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "取消失败")
             }
         }
     }

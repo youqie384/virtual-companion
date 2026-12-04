@@ -48,6 +48,7 @@ class OnboardingBody(BaseModel):
 class DraftConfirmBody(BaseModel):
     action: str
     payload: dict
+    intent_id: str | None = None
 
 
 def create_app(runtime: Runtime) -> FastAPI:
@@ -256,31 +257,57 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(404, "commitment not found")
         return {"ok": True}
 
+    @app.get("/api/v1/drafts")
+    async def drafts(ident: dict = Depends(identity)):
+        return {"drafts": await runtime.drafts.list(ident["account_id"])}
+
     @app.post("/api/v1/drafts/confirm")
     async def confirm_draft(body: DraftConfirmBody, ident: dict = Depends(require_user)):
         """ACT 草稿确认：用户会话校验后执行白名单动作，设备凭据不可调用。"""
-        if body.action not in SUPPORTED_DRAFT_ACTIONS:
+        account_id = ident["account_id"]
+        action = body.action
+        payload = body.payload
+        if body.intent_id:
+            draft = await runtime.drafts.get(account_id, body.intent_id)
+            if not draft:
+                raise HTTPException(404, "draft not found or expired")
+            if draft["action"] != body.action:
+                raise HTTPException(400, "draft action mismatch")
+            # 以服务端保存的草稿参数为准，避免客户端篡改。
+            action = draft["action"]
+            payload = draft["payload"]
+        if action not in SUPPORTED_DRAFT_ACTIONS:
             raise HTTPException(400, "unsupported draft action")
-        content = str(body.payload.get("content", "")).strip()[:500]
+        content = str(payload.get("content", "")).strip()[:500]
         if not content:
             raise HTTPException(400, "empty draft content")
-        due_raw = body.payload.get("due_at_ms")
+        due_raw = payload.get("due_at_ms")
         due_at_ms = int(due_raw) if isinstance(due_raw, (int, float)) else None
-        account_id = ident["account_id"]
         existing = await runtime.db.fetchone(
             "SELECT id FROM commitments WHERE account_id=? AND content=? AND status='open'",
             (account_id, content),
         )
         if existing:
+            if body.intent_id:
+                await runtime.drafts.mark(account_id, body.intent_id, "acked")
             return {"ok": True, "commitment_id": existing["id"], "deduplicated": True}
         commitment_id = await runtime.commitments.create(
-            account_id, content, due_at_ms, source=f"act_draft:{body.action}"
+            account_id, content, due_at_ms, source=f"act_draft:{action}"
         )
         await runtime.memory.add(
             account_id, f"提醒：{content}", kind="commitment", commitment_id=commitment_id
         )
+        if body.intent_id:
+            await runtime.drafts.mark(account_id, body.intent_id, "acked")
         await log(runtime.db, account_id, ident["actor"], "draft.confirm", "commitment", commitment_id)
         return {"ok": True, "commitment_id": commitment_id}
+
+    @app.post("/api/v1/drafts/{intent_id}/cancel")
+    async def cancel_draft(intent_id: str, ident: dict = Depends(require_user)):
+        if not await runtime.drafts.mark(ident["account_id"], intent_id, "cancelled"):
+            raise HTTPException(404, "draft not found")
+        await log(runtime.db, ident["account_id"], ident["actor"], "draft.cancel", "intent", intent_id)
+        return {"ok": True}
 
     @app.delete("/api/v1/memory/{memory_id}")
     async def delete_memory(memory_id: str, ident: dict = Depends(require_user)):

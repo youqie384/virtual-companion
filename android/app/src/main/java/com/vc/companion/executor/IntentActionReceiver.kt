@@ -44,7 +44,7 @@ class IntentActionReceiver : BroadcastReceiver() {
                 if (action.isBlank()) return
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    val ok = runCatching { AppGraph.api.confirmDraft(action, payload) }.isSuccess
+                    val ok = runCatching { AppGraph.api.confirmDraft(action, payload, intentId) }.isSuccess
                     if (ok) {
                         mqtt.sendFeedback(intentId, Feedback.Reaction.REPLIED, "draft_confirmed")
                     }
@@ -52,6 +52,21 @@ class IntentActionReceiver : BroadcastReceiver() {
                         Toast.makeText(
                             context,
                             if (ok) "已按草稿创建" else "确认失败，请检查是否重新配对",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    pending.finish()
+                }
+            }
+            ACTION_CANCEL_DRAFT -> {
+                val pending = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    val ok = runCatching { AppGraph.api.cancelDraft(intentId) }.isSuccess
+                    mqtt.sendFeedback(intentId, Feedback.Reaction.DISMISSED)
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(
+                            context,
+                            if (ok) "已取消草稿" else "取消失败，请检查是否重新配对",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -72,5 +87,6 @@ class IntentActionReceiver : BroadcastReceiver() {
         const val ACTION_COMPLAINED = "com.vc.companion.COMPLAINED"
         const val ACTION_REPLIED = "com.vc.companion.REPLIED"
         const val ACTION_CONFIRM_DRAFT = "com.vc.companion.CONFIRM_DRAFT"
+        const val ACTION_CANCEL_DRAFT = "com.vc.companion.CANCEL_DRAFT"
     }
 }

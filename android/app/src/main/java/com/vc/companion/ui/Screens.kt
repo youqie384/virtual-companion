@@ -87,6 +87,7 @@ import com.vc.companion.UiState
 import com.vc.companion.core.ChatMessage
 import com.vc.companion.core.CommitmentItem
 import com.vc.companion.core.DiscoveryView
+import com.vc.companion.core.DraftItem
 import com.vc.companion.core.EvaluationView
 import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.SignalView
@@ -441,6 +442,17 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (state.drafts.isNotEmpty()) {
+                item { SectionTitle("待确认草稿") }
+                items(state.drafts, key = { "draft:${it.id}" }) { draft ->
+                    DraftCard(
+                        draft,
+                        canAct = canDelete,
+                        onConfirm = { vm.confirmDraft(draft) },
+                        onCancel = { vm.cancelDraft(draft) },
+                    )
+                }
+            }
             if (state.commitments.isNotEmpty()) {
                 item { SectionTitle("待办承诺") }
                 items(state.commitments, key = { "commitment:${it.id}" }) { commitment ->
@@ -506,6 +518,39 @@ private fun MemoryScreen(state: UiState, vm: MainViewModel) {
                 TextButton(onClick = { pendingDelete = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun DraftCard(item: DraftItem, canAct: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val actionLabel = when (item.action) {
+        "commitment.create", "remind.schedule" -> "提醒"
+        "todo.create" -> "待办"
+        else -> "动作"
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(item.text, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "草稿 · $actionLabel · " +
+                    DateUtils.getRelativeTimeSpanString(item.expiresAtMs, System.currentTimeMillis(),
+                        DateUtils.MINUTE_IN_MILLIS) + " 过期",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (canAct) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onConfirm) { Text("确认执行") }
+                    TextButton(onClick = onCancel) { Text("取消") }
+                }
+            } else {
+                Text(
+                    "只读 · 重新配对后可确认",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

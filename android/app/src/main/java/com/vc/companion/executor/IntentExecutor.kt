@@ -100,6 +100,17 @@ class IntentExecutor(
             )
         }
 
+        fun cancelPending(): PendingIntent {
+            val target = Intent(context, IntentActionReceiver::class.java).apply {
+                action = IntentActionReceiver.ACTION_CANCEL_DRAFT
+                putExtra(IntentActionReceiver.EXTRA_INTENT_ID, msgId)
+            }
+            return PendingIntent.getBroadcast(
+                context, notificationId * 31 + 8, target,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
         val builder = NotificationCompat.Builder(context, "companion")
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(
@@ -128,7 +139,7 @@ class IntentExecutor(
             builder.addAction(
                 NotificationCompat.Action.Builder(
                     R.drawable.ic_notification, "先不用",
-                    actionPending(IntentActionReceiver.ACTION_DISMISSED),
+                    cancelPending(),
                 ).build()
             )
         } else {

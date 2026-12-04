@@ -17,7 +17,7 @@ INTENT_TTL_MS = 10 * 60 * 1000
 DRAFT_TTL_MS = 24 * 3600 * 1000
 # 提前决策、延后下发：cautious 时不立即打断，10 分钟后再投递。
 DEFER_CAUTIOUS_MS = 10 * 60 * 1000
-SUPPORTED_DRAFT_ACTIONS = ("commitment.create", "todo.create")
+SUPPORTED_DRAFT_ACTIONS = ("commitment.create", "todo.create", "remind.schedule")
 # 闸下探索：避免高闸值与低提案量互相锁定，形成样本饥饿。
 EXPLORE_UNDER_GATE = 0.05
 

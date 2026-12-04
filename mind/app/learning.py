@@ -28,7 +28,8 @@ class Learning:
         intent = await self.db.fetchone("SELECT * FROM intents WHERE id=?", (intent_id,))
         if not intent:
             return
-        await self.db.execute("UPDATE intents SET status='acked' WHERE id=?", (intent_id,))
+        if intent["kind"] != "ACT":
+            await self.db.execute("UPDATE intents SET status='acked' WHERE id=?", (intent_id,))
 
         if reaction in (1, 2):
             done = await self.db.execute(

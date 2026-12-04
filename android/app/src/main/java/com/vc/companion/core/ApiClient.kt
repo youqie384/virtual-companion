@@ -95,14 +95,35 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/commitments/$commitmentId/complete").post("{}".toRequestBody(jsonType)).build())
     }
 
-    suspend fun confirmDraft(action: String, payloadJson: String): Unit = withContext(Dispatchers.IO) {
-        val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
-        val body = JSONObject()
-            .put("action", action)
-            .put("payload", payload)
-            .toString()
-            .toRequestBody(jsonType)
-        execute(authRequest("/api/v1/drafts/confirm").post(body).build())
+    suspend fun confirmDraft(action: String, payloadJson: String, intentId: String? = null): Unit =
+        withContext(Dispatchers.IO) {
+            val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
+            val body = JSONObject()
+                .put("action", action)
+                .put("payload", payload)
+            intentId?.let { body.put("intent_id", it) }
+            execute(authRequest("/api/v1/drafts/confirm").post(body.toString().toRequestBody(jsonType)).build())
+        }
+
+    suspend fun drafts(): List<DraftItem> = withContext(Dispatchers.IO) {
+        val response = execute(authRequest("/api/v1/drafts").get().build())
+        val array = response.optJSONArray("drafts") ?: JSONArray()
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            DraftItem(
+                id = item.optString("id"),
+                deviceId = item.optString("device_id"),
+                text = item.optString("text"),
+                action = item.optString("action"),
+                payloadJson = item.optJSONObject("payload")?.toString().orEmpty(),
+                createdAtMs = item.optLong("created_at_ms"),
+                expiresAtMs = item.optLong("expires_at_ms"),
+            )
+        }
+    }
+
+    suspend fun cancelDraft(intentId: String): Unit = withContext(Dispatchers.IO) {
+        execute(authRequest("/api/v1/drafts/$intentId/cancel").post("{}".toRequestBody(jsonType)).build())
     }
 
     suspend fun deleteAccount(): Unit = withContext(Dispatchers.IO) {

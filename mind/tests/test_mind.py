@@ -769,6 +769,63 @@ async def test_user_session_can_delete_memory(tmp_path):
     assert len(memories) == 1
 
 
+async def test_draft_inbox_confirm_cancel_and_lifecycle(tmp_path):
+    from mind.app.learning import Learning
+
+    rt = await make_runtime(tmp_path)
+    user_token = "draft-user-token"
+    await rt.db.execute(
+        "INSERT INTO user_sessions(id, account_id, token_hash, created_at_ms, expires_at_ms, source)"
+        " VALUES (?,?,?,?,?,'test')",
+        (ulid(), rt.account_id, hash_secret(user_token), now_ms(), now_ms() + 3600_000),
+    )
+    await rt.db.execute(
+        "INSERT INTO device_credentials(device_id, account_id, credential_hash, issued_at_ms)"
+        " VALUES (?,?,?,?)",
+        ("dev_draft", rt.account_id, hash_secret("draft-device-token"), now_ms()),
+    )
+    first = await rt.policy.create_act_draft(
+        rt.account_id, "dev_draft", "commitment.create",
+        {"content": "草稿A", "due_at_ms": None}, "提醒：草稿A",
+    )
+    second = await rt.policy.create_act_draft(
+        rt.account_id, "dev_draft", "todo.create",
+        {"content": "草稿B", "due_at_ms": None}, "待办：草稿B",
+    )
+    third = await rt.policy.create_act_draft(
+        rt.account_id, "dev_draft", "commitment.create",
+        {"content": "草稿C", "due_at_ms": None}, "提醒：草稿C",
+    )
+
+    client = TestClient(create_app(rt))
+    user = {"Authorization": f"Bearer {user_token}"}
+    device = {"Authorization": "Bearer draft-device-token"}
+    listed = client.get("/api/v1/drafts", headers=user).json()["drafts"]
+    assert {item["id"] for item in listed} == {first["id"], second["id"], third["id"]}
+
+    confirm = {"action": "commitment.create", "payload": {}, "intent_id": first["id"]}
+    assert client.post("/api/v1/drafts/confirm", headers=device, json=confirm).status_code == 403
+    wrong = {"action": "todo.create", "payload": {}, "intent_id": first["id"]}
+    assert client.post("/api/v1/drafts/confirm", headers=user, json=wrong).status_code == 400
+    ok = client.post("/api/v1/drafts/confirm", headers=user, json=confirm)
+    assert ok.status_code == 200
+    saved = await rt.db.fetchone("SELECT status FROM intents WHERE id=?", (first["id"],))
+    assert saved["status"] == "acked"
+    commitment = await rt.db.fetchone(
+        "SELECT * FROM commitments WHERE content='草稿A' AND status='open'"
+    )
+    assert commitment is not None
+    assert client.post("/api/v1/drafts/confirm", headers=user, json=confirm).status_code == 404
+
+    assert client.post(f"/api/v1/drafts/{second['id']}/cancel", headers=user).status_code == 200
+    saved = await rt.db.fetchone("SELECT status FROM intents WHERE id=?", (second["id"],))
+    assert saved["status"] == "cancelled"
+
+    await Learning(rt.db).consume(rt.account_id, third["id"], 3)
+    saved = await rt.db.fetchone("SELECT status FROM intents WHERE id=?", (third["id"],))
+    assert saved["status"] == "pending"
+
+
 async def test_situations_and_policies_are_account_scoped(tmp_path):
     rt = await make_runtime(tmp_path)
     other = "acc_other"

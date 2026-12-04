@@ -12,6 +12,7 @@ from .config import Settings
 from .db import Database
 from .dialogue import Dialogue
 from .discovery import active_signals, run as run_discovery
+from .drafts import Drafts
 from .evaluation import EvaluationEngine
 from .features import FeatureRegistry, Window
 from .ids import now_ms
@@ -45,6 +46,7 @@ class Runtime:
         self.dialogue = Dialogue(self.db, settings)
         self.memory = MemoryStore(self.db, settings)
         self.commitments = Commitments(self.db)
+        self.drafts = Drafts(self.db)
         self.evaluation = EvaluationEngine(self.db)
         self.ingest = Ingest(
             self.db, self.bus, self.registry, settings, self.after_events, self._after_feedback

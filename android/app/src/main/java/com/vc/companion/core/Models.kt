@@ -17,6 +17,16 @@ data class CommitmentItem(
     val createdAtMs: Long,
 )
 
+data class DraftItem(
+    val id: String,
+    val deviceId: String,
+    val text: String,
+    val action: String,
+    val payloadJson: String,
+    val createdAtMs: Long,
+    val expiresAtMs: Long,
+)
+
 data class SignalView(
     val id: String,
     val signature: String,
