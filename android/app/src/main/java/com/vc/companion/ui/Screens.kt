@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -85,6 +87,7 @@ import com.vc.companion.UiState
 import com.vc.companion.core.ChatMessage
 import com.vc.companion.core.DiscoveryView
 import com.vc.companion.core.EvaluationView
+import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.SignalView
 import com.vc.companion.core.StatusView
 import com.vc.companion.probe.ProbeStatus
@@ -269,6 +272,9 @@ private fun OnboardingScreen(state: UiState, vm: MainViewModel) {
 @Composable
 private fun MainScreen(state: UiState, vm: MainViewModel) {
     var tab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tab) {
+        if (tab == 2) vm.refresh()
+    }
     val connected = state.status?.devices?.any { it.id == state.deviceId && it.presence == "online" } == true
     Scaffold(
         topBar = {
@@ -302,6 +308,12 @@ private fun MainScreen(state: UiState, vm: MainViewModel) {
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
+                    icon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
+                    label = { Text("记忆") },
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("状态") },
                 )
@@ -312,6 +324,7 @@ private fun MainScreen(state: UiState, vm: MainViewModel) {
             when (tab) {
                 0 -> ChatScreen(state, vm)
                 1 -> DiscoveryScreen(state, vm)
+                2 -> MemoryScreen(state, vm)
                 else -> StatusScreen(state, vm)
             }
         }
@@ -398,6 +411,76 @@ private fun MessageBubble(message: ChatMessage) {
                 color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             )
         }
+    }
+}
+
+@Composable
+private fun MemoryScreen(state: UiState, vm: MainViewModel) {
+    var pendingDelete by remember { mutableStateOf<MemoryItem?>(null) }
+
+    Column(
+        Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("她记住的事", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "记忆只存在你的账户里，可逐条删除。删除是最小化的：原文不会进入评测或分析表。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state.memories.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    "还没有记忆。\n多聊几次，或完成入驻问卷后，这里会出现她记得的事。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.memories, key = { it.id }) { memory ->
+                    Card {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(memory.content, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${memory.kind} · " + DateUtils.getRelativeTimeSpanString(memory.createdAtMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { pendingDelete = memory }) { Text("删除") }
+                        }
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { vm.refresh() }, modifier = Modifier.fillMaxWidth()) {
+            Text("刷新记忆")
+        }
+    }
+
+    pendingDelete?.let { memory ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除这条记忆？") },
+            text = { Text(memory.content) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMemory(memory.id)
+                    pendingDelete = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
     }
 }
 

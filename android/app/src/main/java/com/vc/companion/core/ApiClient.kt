@@ -24,7 +24,7 @@ class ApiClient(private val store: SettingsStore) {
     private fun url(path: String): String = store.serverUrl.trimEnd('/') + path
 
     private fun authRequest(path: String): Request.Builder {
-        val token = store.credential ?: throw ApiException("设备尚未配对")
+        val token = store.userToken ?: store.credential ?: throw ApiException("设备尚未配对")
         return Request.Builder().url(url(path)).header("Authorization", "Bearer $token")
     }
 
@@ -56,6 +56,24 @@ class ApiClient(private val store: SettingsStore) {
             val item = array.getJSONObject(index)
             ChatMessage(item.optString("role"), item.optString("content"), item.optLong("ts_ms"))
         }
+    }
+
+    suspend fun memories(): List<MemoryItem> = withContext(Dispatchers.IO) {
+        val response = execute(authRequest("/api/v1/memory").get().build())
+        val array = response.optJSONArray("memories") ?: JSONArray()
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            MemoryItem(
+                id = item.optString("id"),
+                kind = item.optString("kind"),
+                content = item.optString("content"),
+                createdAtMs = item.optLong("created_at_ms"),
+            )
+        }
+    }
+
+    suspend fun deleteMemory(memoryId: String): Unit = withContext(Dispatchers.IO) {
+        execute(authRequest("/api/v1/memory/$memoryId").delete().build())
     }
 
     suspend fun onboarding(answers: Map<String, String>): Unit = withContext(Dispatchers.IO) {

@@ -4,9 +4,12 @@ import json
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from mind.app import discovery, pairing
 from mind.app.api import create_app
 from mind.app.config import Settings
+from mind.app.db import hash_secret
 from mind.app.dialogue import Dialogue
 from mind.app.ids import now_ms, ulid
 from mind.app.memory import MemoryStore
@@ -281,8 +284,11 @@ async def test_pairing_flow(tmp_path):
     poll = await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883)
     assert poll["status"] == "paired"
     assert poll["credential"]
+    assert poll["user_token"]
     info = await pairing.verify_device_token(rt.db, poll["credential"])
     assert info["account_id"] == rt.account_id
+    user = await pairing.verify_user_token(rt.db, poll["user_token"])
+    assert user["account_id"] == rt.account_id
     assert await pairing.poll(rt.db, claim["poll_token"], "10.0.2.2", 1883) == {"status": "expired"}
 
 
@@ -533,6 +539,37 @@ async def test_dev_endpoints_are_removed(tmp_path):
     app = create_app(rt)
     paths = {route.path for route in app.routes}
     assert not any(path.startswith("/api/v1/dev") for path in paths)
+
+
+async def test_user_session_can_delete_memory(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await rt.db.execute(
+        "INSERT INTO accounts(id, created_at_ms, status, tz, hmac_key) VALUES (?,?,'active',?,?)",
+        ("acc_other", now_ms(), "Asia/Shanghai", b"other-key"),
+    )
+    memory_id = await rt.memory.add(rt.account_id, "周五要交周报")
+    user_token = "user-session-token"
+    await rt.db.execute(
+        "INSERT INTO user_sessions(id, account_id, token_hash, created_at_ms, expires_at_ms, source)"
+        " VALUES (?,?,?,?,?,'test')",
+        (ulid(), rt.account_id, hash_secret(user_token), now_ms(), now_ms() + 3600_000),
+    )
+    await rt.db.execute(
+        "INSERT INTO device_credentials(device_id, account_id, credential_hash, issued_at_ms)"
+        " VALUES (?,?,?,?)",
+        ("dev_api", rt.account_id, hash_secret("device-token"), now_ms()),
+    )
+
+    client = TestClient(create_app(rt))
+    headers = {"Authorization": f"Bearer {user_token}"}
+    listed = client.get("/api/v1/memory", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()["memories"][0]["id"] == memory_id
+    assert client.delete(f"/api/v1/memory/{memory_id}", headers=headers).status_code == 200
+
+    device_headers = {"Authorization": "Bearer device-token"}
+    assert client.delete(f"/api/v1/memory/{memory_id}", headers=device_headers).status_code == 403
+    assert client.get("/api/v1/memory", headers=device_headers).status_code == 200
 
 
 async def test_situations_and_policies_are_account_scoped(tmp_path):

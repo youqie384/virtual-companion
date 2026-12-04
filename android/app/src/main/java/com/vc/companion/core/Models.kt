@@ -2,6 +2,13 @@ package com.vc.companion.core
 
 data class ChatMessage(val role: String, val content: String, val tsMs: Long)
 
+data class MemoryItem(
+    val id: String,
+    val kind: String,
+    val content: String,
+    val createdAtMs: Long,
+)
+
 data class SignalView(
     val id: String,
     val signature: String,

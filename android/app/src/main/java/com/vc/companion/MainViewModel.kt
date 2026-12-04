@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.vc.companion.core.ChatMessage
 import com.vc.companion.core.DiscoveryView
 import com.vc.companion.core.EvaluationView
+import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.StatusView
 import com.vc.companion.service.CompanionService
 import kotlinx.coroutines.delay
@@ -24,6 +25,7 @@ data class UiState(
     val messages: List<ChatMessage> = emptyList(),
     val discovery: DiscoveryView? = null,
     val evaluation: EvaluationView? = null,
+    val memories: List<MemoryItem> = emptyList(),
     val status: StatusView? = null,
     val chatting: Boolean = false,
 )
@@ -80,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             settings.savePairing(
                                 accountId = result.optString("account_id"),
                                 credential = result.optString("credential"),
+                                userToken = result.optString("user_token").takeIf { it.isNotBlank() },
                                 hmacKeyB64 = result.optString("hmac_key_b64").takeIf { it.isNotBlank() },
                                 mqttHost = result.optString("mqtt_host", "10.0.2.2"),
                                 mqttPort = result.optInt("mqtt_port", 1883),
@@ -115,12 +118,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = _state.value.copy(busy = true)
             try {
                 val history = api.history()
+                val memories = runCatching { api.memories() }.getOrDefault(emptyList())
                 val status = runCatching { api.status() }.getOrNull()
                 val discovery = runCatching { api.discovery() }.getOrNull()
                 val evaluation = runCatching { api.evaluation() }.getOrNull()
                 _state.value = _state.value.copy(
                     busy = false,
                     messages = history,
+                    memories = memories,
                     status = status,
                     discovery = discovery,
                     evaluation = evaluation,
@@ -161,6 +166,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refresh()
             } catch (error: Exception) {
                 _state.value = _state.value.copy(busy = false, message = error.message ?: "保存失败")
+            }
+        }
+    }
+
+    fun deleteMemory(memoryId: String) {
+        viewModelScope.launch {
+            try {
+                api.deleteMemory(memoryId)
+                _state.value = _state.value.copy(
+                    memories = _state.value.memories.filterNot { it.id == memoryId },
+                    message = "已删除这条记忆",
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(message = error.message ?: "删除失败")
             }
         }
     }

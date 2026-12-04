@@ -60,6 +60,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         token = authorization.split(" ", 1)[1].strip()
         if hmac.compare_digest(token, runtime.settings.dev_token):
             return {"account_id": runtime.account_id, "actor": "user", "device_id": None}
+        user = await pairing.verify_user_token(runtime.db, token)
+        if user:
+            return {"account_id": user["account_id"], "actor": "user", "device_id": None}
         info = await pairing.verify_device_token(runtime.db, token)
         if not info:
             raise HTTPException(401, "invalid token")
@@ -127,11 +130,15 @@ def create_app(runtime: Runtime) -> FastAPI:
         if hmac.compare_digest(token, runtime.settings.dev_token):
             account_id = runtime.account_id
         else:
-            info = await pairing.verify_device_token(runtime.db, token)
-            if not info:
-                await websocket.close(code=4401)
-                return
-            account_id = info["account_id"]
+            user = await pairing.verify_user_token(runtime.db, token)
+            if user:
+                account_id = user["account_id"]
+            else:
+                info = await pairing.verify_device_token(runtime.db, token)
+                if not info:
+                    await websocket.close(code=4401)
+                    return
+                account_id = info["account_id"]
         try:
             while True:
                 payload = await websocket.receive_json()

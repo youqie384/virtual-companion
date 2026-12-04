@@ -72,8 +72,8 @@ class MemoryStore:
                 "signal_weights_history", "trait_profiles", "preference_seeds", "budget_ledger",
                 "presence", "devices", "device_credentials", "event_payload_cache",
                 "event_catalog", "dedupe", "policy_decisions", "evaluation_runs",
-                "evaluation_consumed", "evaluation_state", "pairing_sessions", "feature_stats",
-                "audit_log",
+                "evaluation_consumed", "evaluation_state", "pairing_sessions", "user_sessions",
+                "feature_stats", "audit_log",
             ):
                 column = "account_id"
                 await self.db.execute(f"DELETE FROM {table} WHERE {column}=?", (account_id,))

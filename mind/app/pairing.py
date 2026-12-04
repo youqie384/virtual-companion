@@ -11,6 +11,7 @@ from .db import Database, hash_secret
 from .ids import now_ms, ulid
 
 CODE_TTL_MS = 5 * 60 * 1000
+USER_SESSION_TTL_MS = 7 * 86400 * 1000
 
 
 @dataclass
@@ -71,7 +72,11 @@ async def confirm(db: Database, sid_or_code: str, account_id: str) -> bool:
     )
     if not row or row["account_id"] != account_id or row["expires_at_ms"] < now_ms():
         return False
-    await db.execute("UPDATE pairing_sessions SET confirmed=1 WHERE id=?", (row["id"],))
+    user_token = row["user_token_plain"] or secrets.token_urlsafe(32)
+    await db.execute(
+        "UPDATE pairing_sessions SET confirmed=1, user_token_plain=? WHERE id=?",
+        (user_token, row["id"]),
+    )
     return True
 
 
@@ -89,17 +94,29 @@ async def poll(db: Database, poll_token: str, settings_public_host: str, mqtt_po
     device_id = row["device_id"]
     account = await db.fetchone("SELECT hmac_key FROM accounts WHERE id=?", (row["account_id"],))
     credential = row["credential_plain"]
+    user_token = row["user_token_plain"]
     await db.execute(
         "INSERT OR REPLACE INTO device_credentials(device_id, account_id, credential_hash, issued_at_ms)"
         " VALUES (?,?,?,?)",
         (device_id, row["account_id"], hash_secret(credential), now_ms()),
     )
-    await db.execute("UPDATE pairing_sessions SET used=1, credential_plain=NULL WHERE id=?", (row["id"],))
+    if user_token:
+        await db.execute(
+            "INSERT INTO user_sessions(id, account_id, token_hash, created_at_ms, expires_at_ms, source)"
+            " VALUES (?,?,?,?,?,'pairing')",
+            (ulid(), row["account_id"], hash_secret(user_token), now_ms(),
+             now_ms() + USER_SESSION_TTL_MS),
+        )
+    await db.execute(
+        "UPDATE pairing_sessions SET used=1, credential_plain=NULL, user_token_plain=NULL WHERE id=?",
+        (row["id"],),
+    )
     return {
         "status": "paired",
         "account_id": row["account_id"],
         "device_id": device_id,
         "credential": credential,
+        "user_token": user_token,
         "hmac_key_b64": base64.b64encode(account["hmac_key"]).decode("ascii"),
         "mqtt_host": settings_public_host,
         "mqtt_port": mqtt_port,
@@ -115,6 +132,18 @@ async def verify_device_token(db: Database, credential: str) -> dict | None:
     if not row or row["status"] != "active":
         return None
     return {"account_id": row["account_id"], "device_id": row["device_id"], "tz": row["tz"]}
+
+
+async def verify_user_token(db: Database, token: str) -> dict | None:
+    row = await db.fetchone(
+        "SELECT s.account_id, s.expires_at_ms, a.status, a.tz FROM user_sessions s"
+        " JOIN accounts a ON a.id=s.account_id"
+        " WHERE s.token_hash=? AND s.revoked_at_ms IS NULL",
+        (hash_secret(token),),
+    )
+    if not row or row["status"] != "active" or row["expires_at_ms"] <= now_ms():
+        return None
+    return {"account_id": row["account_id"], "tz": row["tz"]}
 
 
 def parse_code(token_or_code: str) -> str:

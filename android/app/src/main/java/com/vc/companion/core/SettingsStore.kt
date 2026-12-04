@@ -38,6 +38,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("credential", null)
         set(value) = prefs.edit().putString("credential", value).apply()
 
+    var userToken: String?
+        get() = prefs.getString("user_token", null)
+        set(value) = prefs.edit().putString("user_token", value).apply()
+
     var hmacKeyB64: String?
         get() = prefs.getString("hmac_key_b64", null)
         set(value) = prefs.edit().putString("hmac_key_b64", value).apply()
@@ -82,6 +86,7 @@ class SettingsStore(context: Context) {
     fun savePairing(
         accountId: String,
         credential: String,
+        userToken: String?,
         hmacKeyB64: String?,
         mqttHost: String,
         mqttPort: Int,
@@ -89,6 +94,7 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putString("account_id", accountId)
             .putString("credential", credential)
+            .putString("user_token", userToken)
             .putString("hmac_key_b64", hmacKeyB64)
             .putString("mqtt_host", mqttHost)
             .putInt("mqtt_port", mqttPort)
@@ -99,6 +105,7 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .remove("account_id")
             .remove("credential")
+            .remove("user_token")
             .remove("hmac_key_b64")
             .remove("onboarding_done")
             .apply()
