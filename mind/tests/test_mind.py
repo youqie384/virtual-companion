@@ -539,6 +539,15 @@ async def test_memory_vector_search_and_context(tmp_path):
     assert "美式咖啡" not in context
 
 
+async def test_context_always_includes_profile_memories(tmp_path):
+    rt = await make_runtime(tmp_path)
+    await rt.memory.add(rt.account_id, "我的名字是测试用户。", kind="profile")
+    await rt.memory.add(rt.account_id, "周六要交周报")
+    context = await rt.dialogue._context(rt.account_id, "你还记得我的名字吗")
+    assert context.startswith("关于用户：")
+    assert "我的名字是测试用户" in context
+
+
 def test_parse_extracted_memories():
     raw = '```json\n[{"kind":"preference","content":"喜欢喝美式咖啡"},{"kind":"bad","content":"x"}]\n```'
     items = parse_extracted_memories(raw)

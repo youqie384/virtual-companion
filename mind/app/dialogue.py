@@ -187,8 +187,18 @@ class Dialogue:
     async def _context(self, account_id: str, query: str) -> str:
         trait = await self.db.fetchone("SELECT persona_json, style_json FROM trait_profiles WHERE account_id=?",
                                        (account_id,))
+        profile = await self.db.fetchall(
+            "SELECT content FROM memories WHERE account_id=? AND kind='profile' AND deleted_at_ms IS NULL"
+            " ORDER BY created_at_ms DESC LIMIT 10",
+            (account_id,),
+        )
         memories = await self.memory.search(account_id, query, limit=12)
         parts = []
+        if profile:
+            # 画像类记忆常驻上下文，避免“问名字时检索不到”这种低级失忆。
+            parts.append("关于用户：" + "；".join(row["content"] for row in profile))
+            seen = {row["content"] for row in profile}
+            memories = [item for item in memories if item["content"] not in seen]
         if trait:
             parts.append("画像：" + trait["persona_json"])
             parts.append("文风：" + trait["style_json"])
