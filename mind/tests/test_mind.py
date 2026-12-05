@@ -1069,6 +1069,50 @@ async def test_draft_inbox_confirm_cancel_and_lifecycle(tmp_path):
     assert saved["status"] == "pending"
 
 
+async def test_ui_draft_confirm_returns_execute_payload(tmp_path):
+    rt = await make_runtime(tmp_path)
+    user_token = "ui-user-token"
+    await rt.db.execute(
+        "INSERT INTO user_sessions(id, account_id, token_hash, created_at_ms, expires_at_ms, source)"
+        " VALUES (?,?,?,?,?,'test')",
+        (ulid(), rt.account_id, hash_secret(user_token), now_ms(), now_ms() + 3600_000),
+    )
+    await rt.db.execute(
+        "INSERT INTO device_credentials(device_id, account_id, credential_hash, issued_at_ms)"
+        " VALUES (?,?,?,?)",
+        ("dev_ui", rt.account_id, hash_secret("ui-device-token"), now_ms()),
+    )
+    draft = await rt.policy.create_act_draft(
+        rt.account_id, "dev_ui", "ui.open_app",
+        {"package": "com.android.settings"}, "打开应用：com.android.settings",
+    )
+    client = TestClient(create_app(rt))
+    user = {"Authorization": f"Bearer {user_token}"}
+
+    invalid = client.post(
+        "/api/v1/drafts/confirm",
+        headers=user,
+        json={"action": "ui.open_app", "payload": {"package": "not a package"}},
+    )
+    assert invalid.status_code == 400
+
+    confirmed = client.post(
+        "/api/v1/drafts/confirm",
+        headers=user,
+        json={"action": "ui.open_app", "payload": {}, "intent_id": draft["id"]},
+    )
+    assert confirmed.status_code == 200
+    body = confirmed.json()
+    assert body["execute"] == {
+        "action": "ui.open_app",
+        "payload": {"package": "com.android.settings"},
+    }
+    saved = await rt.db.fetchone("SELECT status FROM intents WHERE id=?", (draft["id"],))
+    assert saved["status"] == "acked"
+    commitments = await rt.db.fetchall("SELECT * FROM commitments WHERE account_id=?", (rt.account_id,))
+    assert commitments == []
+
+
 async def test_act_draft_stays_pending_after_dispatch(tmp_path):
     """草稿推送到通知后必须仍是 pending，否则收件箱和确认入口都会失效。"""
     rt = await make_runtime(tmp_path)

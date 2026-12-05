@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.core.app.RemoteInput
 import com.vc.companion.AppGraph
 import com.vc.companion.port.v1.Feedback
+import com.vc.companion.sensors.CompanionAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,16 +45,31 @@ class IntentActionReceiver : BroadcastReceiver() {
                 if (action.isBlank()) return
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    val ok = runCatching { AppGraph.api.confirmDraft(action, payload, intentId) }.isSuccess
+                    val response = runCatching {
+                        AppGraph.api.confirmDraft(action, payload, intentId)
+                    }.getOrNull()
+                    val execute = response?.optJSONObject("execute")
+                    var message = if (response != null) "已按草稿创建" else "确认失败，请检查是否重新配对"
+                    var ok = response != null
+                    if (execute != null) {
+                        val actionName = execute.optString("action")
+                        val actionPayload = execute.optJSONObject("payload")?.toString() ?: "{}"
+                        ok = CompanionAccessibilityService.isConnected() &&
+                            CompanionAccessibilityService.execute(actionName, actionPayload)
+                        message = when {
+                            !CompanionAccessibilityService.isConnected() -> "请先在状态页开启无障碍权限"
+                            ok -> "已执行：$actionName"
+                            else -> "操作失败或被安全规则拦截"
+                        }
+                    }
                     if (ok) {
-                        mqtt.sendFeedback(intentId, Feedback.Reaction.REPLIED, "draft_confirmed")
+                        mqtt.sendFeedback(
+                            intentId, Feedback.Reaction.REPLIED,
+                            if (execute != null) "ui_ok" else "draft_confirmed",
+                        )
                     }
                     Handler(Looper.getMainLooper()).post {
-                        Toast.makeText(
-                            context,
-                            if (ok) "已按草稿创建" else "确认失败，请检查是否重新配对",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                     }
                     pending.finish()
                 }

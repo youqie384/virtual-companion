@@ -115,6 +115,7 @@ class IntentExecutor(
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(
                 when {
+                    draft && intent.action.startsWith("ui.") -> "她想操作你的手机"
                     draft && intent.action.isNotBlank() -> "她起草了一个待办"
                     draft -> "她起草了一份"
                     else -> "她"

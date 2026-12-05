@@ -95,7 +95,7 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/commitments/$commitmentId/complete").post("{}".toRequestBody(jsonType)).build())
     }
 
-    suspend fun confirmDraft(action: String, payloadJson: String, intentId: String? = null): Unit =
+    suspend fun confirmDraft(action: String, payloadJson: String, intentId: String? = null): JSONObject =
         withContext(Dispatchers.IO) {
             val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
             val body = JSONObject()

@@ -14,7 +14,7 @@ from .db import hash_secret
 from .discovery import active_signals
 from .ids import now_ms
 from .metrics import prediction_lead
-from .policy import SUPPORTED_DRAFT_ACTIONS
+from .policy import SUPPORTED_DRAFT_ACTIONS, validate_ui_payload
 from .runtime import Runtime
 
 
@@ -278,6 +278,16 @@ def create_app(runtime: Runtime) -> FastAPI:
             payload = draft["payload"]
         if action not in SUPPORTED_DRAFT_ACTIONS:
             raise HTTPException(400, "unsupported draft action")
+        if action.startswith("ui."):
+            error = validate_ui_payload(action, payload)
+            if error:
+                raise HTTPException(400, error)
+            if body.intent_id:
+                await runtime.drafts.mark(account_id, body.intent_id, "acked")
+            await log(runtime.db, account_id, ident["actor"], "draft.confirm", "ui",
+                      body.intent_id or action)
+            # 设备拿到执行参数后由无障碍服务执行；服务端不落承诺。
+            return {"ok": True, "execute": {"action": action, "payload": payload}}
         content = str(payload.get("content", "")).strip()[:500]
         if not content:
             raise HTTPException(400, "empty draft content")

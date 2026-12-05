@@ -62,6 +62,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("battery_floor_pct", 15)
         set(value) = prefs.edit().putInt("battery_floor_pct", value.coerceIn(5, 50)).apply()
 
+    /** 屏幕读取：仅在用户主动开启后，才把当前界面的可见文字作为事件上报。 */
+    var screenReadEnabled: Boolean
+        get() = prefs.getBoolean("screen_read_enabled", false)
+        set(value) = prefs.edit().putBoolean("screen_read_enabled", value).apply()
+
     fun probeEnabled(id: String, default: Boolean = true): Boolean =
         prefs.getBoolean("probe_enabled_$id", default)
 

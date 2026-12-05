@@ -10,6 +10,7 @@ import com.vc.companion.core.DraftItem
 import com.vc.companion.core.EvaluationView
 import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.StatusView
+import com.vc.companion.sensors.CompanionAccessibilityService
 import com.vc.companion.service.CompanionService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -195,11 +196,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmDraft(item: DraftItem) {
         viewModelScope.launch {
             try {
-                api.confirmDraft(item.action, item.payloadJson, item.id)
+                val response = api.confirmDraft(item.action, item.payloadJson, item.id)
+                val execute = response.optJSONObject("execute")
+                val message = if (execute != null) {
+                    val actionName = execute.optString("action")
+                    val payload = execute.optJSONObject("payload")?.toString() ?: "{}"
+                    val done = CompanionAccessibilityService.isConnected() &&
+                        CompanionAccessibilityService.execute(actionName, payload)
+                    when {
+                        !CompanionAccessibilityService.isConnected() -> "请先在状态页开启无障碍权限"
+                        done -> "已执行：$actionName"
+                        else -> "操作失败或被安全规则拦截"
+                    }
+                } else {
+                    "已按草稿创建"
+                }
                 _state.value = _state.value.copy(
                     drafts = _state.value.drafts.filterNot { it.id == item.id },
                     commitments = api.commitments(),
-                    message = "已按草稿创建",
+                    message = message,
                 )
             } catch (error: Exception) {
                 _state.value = _state.value.copy(message = error.message ?: "确认失败")

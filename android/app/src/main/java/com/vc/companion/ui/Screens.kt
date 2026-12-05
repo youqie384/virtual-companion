@@ -847,6 +847,41 @@ private fun StatusScreen(state: UiState, vm: MainViewModel) {
         }
 
         HorizontalDivider()
+        Text("操作权限", style = MaterialTheme.typography.titleMedium)
+        val accessibilityEnabled = remember(tick) {
+            com.vc.companion.sensors.CompanionAccessibilityService.isEnabled(context)
+        }
+        PermissionRow("无障碍服务（操作手机）", accessibilityEnabled, "去开启") {
+            openSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        }
+        var screenRead by remember(tick) { mutableStateOf(AppGraph.settings.screenReadEnabled) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("读取屏幕文字", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (accessibilityEnabled) "只读当前界面可见文字；密码框不读取。"
+                    else "需要先开启无障碍服务。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = screenRead,
+                enabled = accessibilityEnabled,
+                onCheckedChange = {
+                    screenRead = it
+                    AppGraph.settings.screenReadEnabled = it
+                    tick++
+                },
+            )
+        }
+        Text(
+            "可执行：打开应用、点击文字、输入、滑动、返回/主页/多任务。支付/银行类应用与密码框默认拦截，每次执行都需要你确认。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
         val probeStatuses = remember(tick, probeTick) { AppGraph.probes?.statuses() ?: emptyList() }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("感知探针", style = MaterialTheme.typography.titleMedium)

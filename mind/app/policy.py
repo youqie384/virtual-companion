@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -17,7 +18,36 @@ INTENT_TTL_MS = 10 * 60 * 1000
 DRAFT_TTL_MS = 24 * 3600 * 1000
 # 提前决策、延后下发：cautious 时不立即打断，10 分钟后再投递。
 DEFER_CAUTIOUS_MS = 10 * 60 * 1000
-SUPPORTED_DRAFT_ACTIONS = ("commitment.create", "todo.create", "remind.schedule")
+SUPPORTED_DRAFT_ACTIONS = (
+    "commitment.create", "todo.create", "remind.schedule",
+    # 设备操作：由无障碍服务在用户确认后执行，服务端只做白名单与参数校验。
+    "ui.open_app", "ui.tap_text", "ui.input_text", "ui.swipe", "ui.global", "ui.read_screen",
+)
+UI_GLOBAL_ACTIONS = ("back", "home", "recents", "notifications")
+PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+
+def validate_ui_payload(action: str, payload: dict) -> str | None:
+    """设备操作参数校验；返回错误原因，None 表示通过。"""
+    if action == "ui.open_app":
+        package = str(payload.get("package", "")).strip()
+        if not PACKAGE_RE.match(package) or len(package) > 200:
+            return "invalid package"
+    elif action == "ui.tap_text":
+        text = str(payload.get("text", "")).strip()
+        if not text or len(text) > 40:
+            return "invalid tap text"
+    elif action == "ui.input_text":
+        text = str(payload.get("text", ""))
+        if not text or len(text) > 200:
+            return "invalid input text"
+    elif action == "ui.swipe":
+        if payload.get("direction") not in ("up", "down", "left", "right"):
+            return "invalid swipe direction"
+    elif action == "ui.global":
+        if payload.get("name") not in UI_GLOBAL_ACTIONS:
+            return "invalid global action"
+    return None
 # 闸下探索：避免高闸值与低提案量互相锁定，形成样本饥饿。
 EXPLORE_UNDER_GATE = 0.05
 
