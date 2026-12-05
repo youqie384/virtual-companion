@@ -11,13 +11,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import json
 import os
-import re
 import sqlite3
 import sys
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -52,14 +51,6 @@ APP_LABELS = {
 EXCLUDE_PREFIXES = ("com.miui.", "com.google.", "com.android.", "com.xiaomi.")
 EXCLUDE_PACKAGES = {"com.ss.android.lark", "com.miui.home"}
 
-SURNAME = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾萧田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤"
-NAME_RE = re.compile(f"[{SURNAME}][\u4e00-\u9fa5]{{1,2}}")
-NAME_STOPWORDS = (
-    "警官", "派出所", "队长", "处长", "老师", "师傅", "主任", "书记", "经理", "同学",
-    "先生", "女士", "公司", "学院", "大学", "银行", "中心", "支队", "大队", "分局",
-    "安防", "技术", "大会", "活动", "通知", "客户", "您好", "尊敬", "先生", "客服",
-)
-
 
 def _rows(path: Path) -> list[dict]:
     with path.open(newline="", encoding="utf-8", errors="replace") as handle:
@@ -91,118 +82,6 @@ def _count_media(root: Path) -> tuple[int, int]:
     return photos, videos
 
 
-def _digits(value: str) -> str:
-    return re.sub(r"\D", "", value or "")
-
-
-def _norm_name(value: str) -> str:
-    return re.sub(r"\s+", "", value or "")
-
-
-def _phone_directory(rows: list[dict]) -> dict[str, str]:
-    directory: dict[str, str] = {}
-    for row in rows:
-        number = _digits(row.get("data1", ""))
-        name = (row.get("display_name") or "").strip()
-        if number and name:
-            directory.setdefault(number, name)
-    return directory
-
-
-def build_profile(system: Path, contacts: list[dict], sms: list[dict], calls: list[dict],
-                  phones: list[dict]) -> list[tuple[str, str]]:
-    """从可访问数据里推导机主画像：姓名、常联系人、城市、活跃时段、设备。"""
-    contact_names = {_norm_name(row.get("display_name")) for row in contacts}
-    account_texts: list[str] = []
-    accounts_path = system / "accounts.txt"
-    if accounts_path.exists():
-        for line in accounts_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if "Account {name=" in line:
-                account_texts.append(line)
-    sms_texts = [str(row.get("body") or "") for row in sms]
-
-    def collect(texts: list[str]) -> Counter[str]:
-        counter: Counter[str] = Counter()
-        for text in texts:
-            for candidate in NAME_RE.findall(text):
-                if _norm_name(candidate) in contact_names:
-                    continue
-                if any(word in candidate for word in NAME_STOPWORDS):
-                    continue
-                counter[candidate] += 1
-        return counter
-
-    account_names = collect(account_texts)
-    sms_names = collect(sms_texts)
-    # 机主账号名里的中文姓名权重远高于短信正文；避免把“雷雨”这类高频词当成人名。
-    scores = {
-        name: account_names.get(name, 0) * 100 + sms_names.get(name, 0)
-        for name in set(account_names) | set(sms_names)
-    }
-    owner_name = None
-    if account_names:
-        owner_name = max(scores, key=scores.get)
-    else:
-        fallback = sms_names.most_common(1)
-        if fallback and fallback[0][1] >= 20:
-            owner_name = fallback[0][0]
-
-    facts: list[tuple[str, str]] = []
-    if owner_name:
-        facts.append(("profile", f"我的名字是{owner_name}。"))
-
-    directory = _phone_directory(phones)
-    interactions: Counter[str] = Counter()
-    for row in calls:
-        name = directory.get(_digits(row.get("number", "")))
-        if name:
-            interactions[name] += 1
-    for row in sms:
-        name = directory.get(_digits(row.get("address", "")))
-        if name:
-            interactions[name] += 1
-    close = [
-        f"{name}（{count} 次）"
-        for name, count in interactions.most_common(5)
-        if _norm_name(name) != _norm_name(owner_name or "")
-    ]
-    if close:
-        facts.append(("profile", "我常联系的人：" + "、".join(close) + "。"))
-
-    city_counter = Counter(
-        row.get("geocoded_location") for row in calls
-        if row.get("geocoded_location") and row["geocoded_location"] != "NULL"
-    )
-    if city_counter:
-        city = city_counter.most_common(1)[0][0]
-        short = city.replace("省", "").replace("市", "")
-        facts.append(("profile", f"我常在{short}活动（依据通话定位）。"))
-
-    hours: Counter[int] = Counter()
-    for row in sms:
-        raw = row.get("date", "")
-        if raw.isdigit():
-            hours[datetime.fromtimestamp(int(raw) / 1000, tz=TZ).hour] += 1
-    if hours:
-        total = sum(hours.values())
-        peak = hours.most_common(1)[0][0]
-        quiet = sum(hours[hour] for hour in range(0, 6)) / total
-        facts.append(("profile", f"短信活跃高峰在 {peak} 点，凌晨 0–6 点约占 {quiet:.0%}。"))
-
-    bodies = "\n".join(str(row.get("body") or "") for row in sms)
-    if bodies.count("江苏警官学院") >= 2:
-        facts.append(("profile", "短信票据里多次出现「江苏警官学院」，可能与学习或培训经历有关。"))
-
-    prop_path = system / "device_getprop.txt"
-    if prop_path.exists():
-        props = prop_path.read_text(encoding="utf-8", errors="replace")
-        market = re.search(r"\[ro\.product\.marketname\]: \[([^\]]+)\]", props)
-        model = re.search(r"\[ro\.product\.model\]: \[([^\]]+)\]", props)
-        if market and model:
-            facts.append(("profile", f"我的手机是 {market.group(1)}（{model.group(1)}）。"))
-    return facts
-
-
 def build_facts(source: Path) -> tuple[list[tuple[str, str]], list[tuple[str, int, dict]]]:
     """返回 (记忆列表, 使用事件列表)。记忆为 (kind, content)。"""
     system = source / "system-data"
@@ -213,7 +92,6 @@ def build_facts(source: Path) -> tuple[list[tuple[str, str]], list[tuple[str, in
     calendar = _rows(system / "calendar_events.csv")
     packages = _rows(system / "packages_detail.csv")
     wifi = _rows(system / "wifi_networks.csv")
-    phones = _rows(system / "contacts_phones.csv")
 
     ranked = [
         row for row in usage
@@ -238,7 +116,7 @@ def build_facts(source: Path) -> tuple[list[tuple[str, str]], list[tuple[str, in
         calendar_span = f"，跨度 {calendar_starts[0][:7]} 至 {calendar_starts[-1][:7]}"
     photos, videos = _count_media(source)
 
-    facts = build_profile(system, contacts, sms, calls, phones)
+    facts: list[tuple[str, str]] = []
     facts.extend([
         ("preference", f"手机使用（近 24 小时）：{top}。"),
         ("fact", f"通讯录 {len(contacts)} 人；短信 {len(sms)} 条、通话 {len(calls)} 次{sms_span}。"),
@@ -272,13 +150,14 @@ def main() -> int:
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--account", default="acc_dev")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-profile", action="store_true", help="只导入统计与事件，不调用 LLM 归纳画像")
     args = parser.parse_args()
 
     source = Path(args.source)
     if not (source / "system-data").exists():
         raise SystemExit(f"找不到备份目录：{source}")
     facts, events = build_facts(source)
-    print(f"准备导入：{len(facts)} 条记忆、{len(events)} 条 usage 事件")
+    print(f"准备导入：{len(facts)} 条统计记忆、{len(events)} 条 usage 事件")
     for kind, content in facts:
         print(f"  [{kind}] {content}")
     if args.dry_run:
@@ -323,7 +202,30 @@ def main() -> int:
     finally:
         connection.close()
     print(f"完成：新增记忆 {created} 条，跳过重复 {skipped} 条，新增事件 {event_added} 条")
+
+    if not args.no_profile:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from mind.app.profile_builder import load_env_file
+
+        load_env_file(Path(__file__).resolve().parents[1] / ".env.llm")
+        if not os.environ.get("MIND_LLM_BASE_URL"):
+            print("跳过 LLM 画像：未配置 MIND_LLM_BASE_URL")
+        else:
+            asyncio.run(_build_profile(args))
     return 0
+
+
+async def _build_profile(args) -> None:
+    from mind.app.config import load_settings
+    from mind.app.db import Database
+    from mind.app.profile_builder import build_profile
+
+    db = Database(Path(args.db))
+    await db.init()
+    cards = await build_profile(db, load_settings(), Path(args.source), args.account)
+    print(f"LLM 画像：{len(cards)} 条")
+    for card in cards:
+        print(f"  [{card['category']}] {card['insight']}（置信度 {card['confidence']:.2f}）")
 
 
 if __name__ == "__main__":

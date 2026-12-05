@@ -555,6 +555,18 @@ def test_parse_extracted_memories():
     assert parse_extracted_memories("not json") == []
 
 
+def test_parse_profile_cards_and_redaction():
+    from mind.app.profile_builder import parse_profile_cards, redact_text
+
+    raw = '```json\n[{"category":"作息","insight":"通常晚上学习到十一点","evidence":"短信时间","confidence":0.8},{"category":"x","insight":""}]\n```'
+    cards = parse_profile_cards(raw)
+    assert len(cards) == 1
+    assert cards[0]["category"] == "作息"
+    assert parse_profile_cards("not json") == []
+    assert "13800138000" not in redact_text("联系我 13800138000")
+    assert "***" in redact_text("卡号 6222021234567890")
+
+
 async def test_llm_memory_extraction_stores_and_dedupes(tmp_path, monkeypatch):
     rt = await make_runtime(tmp_path)
 
