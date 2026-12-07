@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
+# 启动心智服务。优先使用仓库内的虚拟环境，其次系统 Python。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-# 本地 LLM 配置（如存在）：显式 export，避免子进程丢环境变量。
-if [ -f "$ROOT/.env.llm" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$ROOT/.env.llm"
-  set +a
+
+# 选择 Python 解释器：仓库内 .venv > 父目录 .venv（兼容旧布局）> 系统 python3/python
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PY="$ROOT/.venv/bin/python"
+elif [ -x "$ROOT/../.venv/bin/python" ]; then
+  PY="$ROOT/../.venv/bin/python"
+else
+  PY="$(command -v python3 || command -v python)"
 fi
-exec "$ROOT/../.venv/bin/python" -m mind.app.main
+
+# 加载环境变量：先 .env，再 .env.llm（后者覆盖前者，兼容历史命名）
+for f in "$ROOT/.env" "$ROOT/.env.llm"; do
+  if [ -f "$f" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$f"
+    set +a
+  fi
+done
+
+exec "$PY" -m mind.app.main

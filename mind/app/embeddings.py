@@ -8,6 +8,9 @@ from array import array
 
 import httpx
 
+from .audit import log as audit_log
+from .llm import async_client, post_json_with_retry
+
 log = logging.getLogger("mind.embeddings")
 
 LOCAL_DIM = 128
@@ -47,22 +50,24 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-async def embed_text(settings, text: str) -> list[float]:
+async def embed_text(settings, text: str, *, db=None, account_id: str | None = None) -> list[float]:
     """优先用 OpenAI 兼容 /embeddings；未配置向量模型、失败或维度异常时退回本地向量。"""
     base = getattr(settings, "llm_base_url", None)
     embed_model = getattr(settings, "llm_embed_model", "")
     if base and embed_model:
         try:
+            if db is not None and account_id:
+                await audit_log(db, account_id, "system", "llm.egress", "embedding")
             headers = {}
             if getattr(settings, "llm_api_key", None):
                 headers["Authorization"] = f"Bearer {settings.llm_api_key}"
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.post(
+            async with async_client(10) as client:
+                response = await post_json_with_retry(
+                    client,
                     f"{base.rstrip('/')}/embeddings",
                     headers=headers,
-                    json={"model": embed_model, "input": text[:4000]},
+                    json_body={"model": embed_model, "input": text[:4000]},
                 )
-                response.raise_for_status()
                 vector = response.json()["data"][0]["embedding"]
                 if isinstance(vector, list) and vector:
                     return [float(value) for value in vector]

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.vc.companion.AppGraph
 import com.vc.companion.port.v1.Feedback
@@ -19,19 +20,20 @@ class IntentActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val intentId = intent.getStringExtra(EXTRA_INTENT_ID) ?: return
-        val mqtt = AppGraph.mqtt ?: return
+        NotificationManagerCompat.from(context).cancel(intentId.hashCode())
+        val mqtt = AppGraph.mqtt
         when (intent.action) {
-            ACTION_OPENED -> mqtt.sendFeedback(intentId, Feedback.Reaction.OPENED)
-            ACTION_DISMISSED -> mqtt.sendFeedback(intentId, Feedback.Reaction.DISMISSED)
+            ACTION_OPENED -> mqtt?.sendFeedback(intentId, Feedback.Reaction.OPENED)
+            ACTION_DISMISSED -> mqtt?.sendFeedback(intentId, Feedback.Reaction.DISMISSED)
             ACTION_COMPLAINED -> {
-                mqtt.sendFeedback(intentId, Feedback.Reaction.COMPLAINED, "用户明确拒绝")
+                mqtt?.sendFeedback(intentId, Feedback.Reaction.COMPLAINED, "用户明确拒绝")
                 Toast.makeText(context, "好，今天不打扰了", Toast.LENGTH_SHORT).show()
             }
             ACTION_REPLIED -> {
                 val text = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(KEY_REPLY)?.toString().orEmpty()
                 if (text.isBlank()) return
-                mqtt.sendFeedback(intentId, Feedback.Reaction.REPLIED, text.take(200))
+                mqtt?.sendFeedback(intentId, Feedback.Reaction.REPLIED, text.take(200))
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching { AppGraph.api.chat(text) }
@@ -57,13 +59,13 @@ class IntentActionReceiver : BroadcastReceiver() {
                         ok = CompanionAccessibilityService.isConnected() &&
                             CompanionAccessibilityService.execute(actionName, actionPayload)
                         message = when {
-                            !CompanionAccessibilityService.isConnected() -> "请先在状态页开启无障碍权限"
+                            !CompanionAccessibilityService.isConnected() -> "请先在设置页开启无障碍权限"
                             ok -> "已执行：$actionName"
                             else -> "操作失败或被安全规则拦截"
                         }
                     }
                     if (ok) {
-                        mqtt.sendFeedback(
+                        mqtt?.sendFeedback(
                             intentId, Feedback.Reaction.REPLIED,
                             if (execute != null) "ui_ok" else "draft_confirmed",
                         )
@@ -78,7 +80,7 @@ class IntentActionReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     val ok = runCatching { AppGraph.api.cancelDraft(intentId) }.isSuccess
-                    mqtt.sendFeedback(intentId, Feedback.Reaction.DISMISSED)
+                    mqtt?.sendFeedback(intentId, Feedback.Reaction.DISMISSED)
                     Handler(Looper.getMainLooper()).post {
                         Toast.makeText(
                             context,

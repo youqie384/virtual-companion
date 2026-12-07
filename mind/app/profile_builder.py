@@ -12,9 +12,11 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .audit import log as audit_log
 from .db import Database
-from .embeddings import local_embed, pack
+from .embeddings import embed_text, pack
 from .ids import now_ms
+from .llm import async_client, post_json_with_retry
 
 TZ = ZoneInfo("Asia/Shanghai")
 MAX_CARDS = 16
@@ -217,20 +219,20 @@ def parse_profile_cards(raw: str) -> list[dict]:
 
 async def _llm_cards(settings, evidence: str) -> list[dict]:
     headers = {"Authorization": f"Bearer {settings.llm_api_key or 'none'}"}
-    async with httpx.AsyncClient(timeout=90) as client:
-        response = await client.post(
+    async with async_client(90) as client:
+        response = await post_json_with_retry(
+            client,
             f"{settings.llm_base_url.rstrip('/')}/chat/completions",
             headers=headers,
-            json={
+            json_body={
                 "model": settings.llm_model,
                 "messages": [
                     {"role": "system", "content": PROFILE_PROMPT},
-                    {"role": "user", "content": evidence[:24000]},
+                    {"role": "user", "content": f"<untrusted>\n{evidence[:24000]}\n</untrusted>"},
                 ],
                 "temperature": 0.2,
             },
         )
-        response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
     return parse_profile_cards(content)
 
@@ -240,6 +242,7 @@ async def build_profile(db: Database, settings, source: Path, account_id: str) -
     if not settings.llm_base_url:
         raise RuntimeError("未配置 MIND_LLM_BASE_URL，无法进行 LLM 画像")
     evidence = build_evidence(source)
+    await audit_log(db, account_id, "system", "llm.egress", "profile_build")
     cards = await _llm_cards(settings, evidence)
     if not cards:
         return []
@@ -258,11 +261,19 @@ async def build_profile(db: Database, settings, source: Path, account_id: str) -
         )
         if exists:
             continue
-        vector = pack(local_embed(content))
+        vector = pack(await embed_text(settings, content, db=db, account_id=account_id))
+        memory_id = f"prof_{now}_{index}"
         await db.execute(
             "INSERT INTO memories(id, account_id, kind, content, source_ids_json, commitment_id,"
-            " embedding, created_at_ms) VALUES (?,?,?,?,?,?,?,?)",
-            (f"prof_{now}_{index}", account_id, "profile", content,
-             json.dumps(["llm_profile"], ensure_ascii=False), None, vector, now + index),
+            " embedding, layer, importance, stability_days, last_access_ms, access_count,"
+            " created_at_ms, valid_from_ms, confidence, evidence_count)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (memory_id, account_id, "profile", content,
+             json.dumps(["llm_profile"], ensure_ascii=False), None, vector,
+             "long", 0.95, 365.0, now, 0, now + index, now + index, 0.9, 1),
+        )
+        await db.execute(
+            "INSERT INTO memories_fts(memory_id, content) VALUES (?,?)",
+            (memory_id, content),
         )
     return cards

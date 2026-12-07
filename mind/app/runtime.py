@@ -36,8 +36,8 @@ class Runtime:
         self.db = Database(settings.db_path)
         self.bus = MqttBus(settings, self._on_upstream, self._on_presence)
         self.registry = Registry(self.db)
-        self.features = FeatureRegistry()
-        self.world = WorldModel(self.db, self.features, settings)
+        self._features: dict[str, FeatureRegistry] = {}
+        self.world = WorldModel(self.db, self.features_for, settings)
         self.situations = SituationEngine(self.db)
         self.policy = PolicyEngine(self.db)
         self.routing = Routing(self.db)
@@ -55,16 +55,31 @@ class Runtime:
         self._tasks: list[asyncio.Task] = []
         self._stopping = False
 
+    def features_for(self, account_id: str) -> FeatureRegistry:
+        registry = self._features.get(account_id)
+        if registry is None:
+            registry = FeatureRegistry()
+            self._features[account_id] = registry
+        return registry
+
+    @property
+    def features(self) -> FeatureRegistry:
+        return self.features_for(self.account_id)
+
     async def start(self) -> None:
         await self.db.init()
         self.account_id = await pairing.ensure_dev_account(self.db, self.settings.tz)
-        rows = await self.db.fetchall(
-            "SELECT signal_id, signature_json FROM signal_weights WHERE account_id=? AND status='active'",
-            (self.account_id,),
-        )
-        self.features.load_discovered(rows)
-        await self.situations.ensure_default(self.account_id, self.features.version)
+        accounts = await self.db.fetchall("SELECT id FROM accounts WHERE status='active'")
+        for row in accounts:
+            acc_id = row["id"]
+            rows = await self.db.fetchall(
+                "SELECT signal_id, signature_json FROM signal_weights WHERE account_id=? AND status='active'",
+                (acc_id,),
+            )
+            self.features_for(acc_id).load_discovered(rows)
+            await self.situations.ensure_default(acc_id, self.features_for(acc_id).version)
         await self.memory.backfill_embeddings()
+        await self.memory.ensure_indexes()
         self.bus.start(asyncio.get_running_loop())
         self._tasks = [
             asyncio.create_task(self._outbox_loop()),
@@ -83,6 +98,7 @@ class Runtime:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self.bus.stop()
+        await self.db.close()
 
     async def _after_feedback(self, account_id: str) -> None:
         """Feedback 之后按 ProactiveAgent 口径重算评测，并自适应调整开口闸值。"""
@@ -256,7 +272,11 @@ class Runtime:
                 await self.db.execute(
                     "DELETE FROM pairing_sessions WHERE expires_at_ms<?", (now - 7 * 86400 * 1000,)
                 )
+                await self.db.execute(
+                    "DELETE FROM event_payload_cache WHERE expire_ms<?", (now,)
+                )
                 await self.memory.purge()
+                await self.memory.forget_faded(now)
                 await self.memory.purge_expired_accounts(now)
             except Exception:
                 log.exception("maintenance failed")
@@ -271,28 +291,41 @@ class Runtime:
             await asyncio.sleep(600)
 
     async def run_daily_discovery_if_due(self) -> list[dict]:
-        now = now_ms()
-        account = await self.db.fetchone("SELECT tz FROM accounts WHERE id=?", (self.account_id,))
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
-        local = datetime.fromtimestamp(now / 1000, tz=ZoneInfo(account["tz"] if account else self.settings.tz))
-        if local.hour < 3:
-            return []
-        key = f"discovery_last:{self.account_id}"
-        row = await self.db.fetchone("SELECT v FROM kv WHERE k=?", (key,))
-        today = local.strftime("%Y-%m-%d")
-        if row and row["v"] == today:
-            return []
-        results = await self.run_discovery_now()
-        await self.run_evaluation_now()
-        await self.db.execute(
-            "INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, today)
-        )
-        return results
+        now = now_ms()
+        accounts = await self.db.fetchall("SELECT id, tz FROM accounts WHERE status='active'")
+        all_results: list[dict] = []
+        any_ran = False
+        for account in accounts:
+            acc_id = account["id"]
+            local = datetime.fromtimestamp(now / 1000, tz=ZoneInfo(account["tz"] or self.settings.tz))
+            if local.hour < 3:
+                continue
+            key = f"discovery_last:{acc_id}"
+            row = await self.db.fetchone("SELECT v FROM kv WHERE k=?", (key,))
+            today = local.strftime("%Y-%m-%d")
+            if row and row["v"] == today:
+                continue
+            any_ran = True
+            results = await self.run_discovery_now(acc_id)
+            await self.evaluation.run(acc_id)
+            await self.db.execute(
+                "INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                (key, today),
+            )
+            all_results.extend(results)
+        if any_ran:
+            try:
+                await self.memory.consolidate_all(now)
+            except Exception:
+                log.exception("memory consolidation failed")
+        return all_results
 
-    async def run_discovery_now(self) -> list[dict]:
-        results = await run_discovery(self.db, self.account_id, registry=self.features, at_ms=now_ms())
+    async def run_discovery_now(self, account_id: str | None = None) -> list[dict]:
+        acc_id = account_id or self.account_id
+        results = await run_discovery(self.db, acc_id, registry=self.features_for(acc_id), at_ms=now_ms())
         return results
 
     async def status(self, account_id: str) -> dict:
@@ -311,7 +344,7 @@ class Runtime:
             "state": state,
             "budget": await self.policy.budget(account_id),
             "situations": await self.situations.list(account_id),
-            "features_version": self.features.version,
+            "features_version": self.features_for(account_id).version,
             "signal_count": len(await active_signals(self.db, account_id)),
             "mqtt_connected": self.bus.connected,
             "evaluation": await self.evaluation.latest(account_id),

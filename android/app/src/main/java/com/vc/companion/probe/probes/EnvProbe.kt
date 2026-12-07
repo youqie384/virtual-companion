@@ -41,6 +41,8 @@ class EnvProbe(
     private val sensorManager = context.getSystemService(SensorManager::class.java)
     private var job: Job? = null
     private var lastLux: Float = -1f
+    private var lastPct: Int = -1
+    private var lastCharging: Boolean? = null
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = emitBattery(intent)
@@ -87,6 +89,9 @@ class EnvProbe(
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val pct = (level * 100 / scale).coerceIn(0, 100)
         val charging = manager.isCharging
+        if (pct == lastPct && charging == lastCharging) return
+        lastPct = pct
+        lastCharging = charging
         emit("power.battery", mapOf("pct" to pct.toString(), "charging" to charging.toString()))
         onBattery(pct, charging)
     }

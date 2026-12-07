@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityRecognitionResult
@@ -53,7 +54,7 @@ class MotionProbe(
         override fun onSensorChanged(event: SensorEvent) {
             if (event.sensor.type == Sensor.TYPE_STEP_COUNTER) {
                 val value = event.values.firstOrNull() ?: return
-                if (lastStep < 0) lastStep = value
+                lastStep = value
             }
         }
 
@@ -80,15 +81,21 @@ class MotionProbe(
         sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
             sensorManager.registerListener(stepListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
-        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensorManager.registerListener(accelerometerListener, it, SensorManager.SENSOR_DELAY_GAME)
+        val arGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACTIVITY_RECOGNITION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (arGranted) {
+            requestActivityRecognition()
+        } else {
+            sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sensorManager.registerListener(accelerometerListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+            emitFallbackActivity()
         }
-        requestActivityRecognition()
-        emitFallbackActivity()
         job = scope.launch {
             while (isActive) {
                 delay(settings.probeIntervalMs(id, 60_000))
-                emitFallbackActivity()
+                if (!activityRequested) emitFallbackActivity()
                 emitSteps()
             }
         }
@@ -110,11 +117,16 @@ class MotionProbe(
 
     private fun pendingIntent(): PendingIntent {
         val intent = Intent(context, ActivityReceiver::class.java).setAction(ActivityReceiver.ACTION)
+        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_IMMUTABLE
+        }
         return PendingIntent.getBroadcast(
             context,
             100,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutability,
         )
     }
 

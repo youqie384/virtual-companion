@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # 从 proto/port/v1 生成 Python 与 Java 代码。协议是唯一真源，两侧都不手改生成物。
+# protoc 优先级：环境变量 PROTOC > 系统 protoc > 仓库内 .toolchain/protoc.bin > 父目录 .toolchain
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PROTOC="${PROTOC:-$ROOT/../.toolchain/protoc.bin}"
-if [ ! -x "$PROTOC" ]; then
-  echo "protoc not found at $PROTOC" >&2
+
+PROTOC="${PROTOC:-}"
+if [ -z "$PROTOC" ]; then
+  if command -v protoc >/dev/null 2>&1; then
+    PROTOC="protoc"
+  elif [ -x "$ROOT/.toolchain/protoc.bin" ]; then
+    PROTOC="$ROOT/.toolchain/protoc.bin"
+  elif [ -x "$ROOT/../.toolchain/protoc.bin" ]; then
+    PROTOC="$ROOT/../.toolchain/protoc.bin"
+  fi
+fi
+if [ -z "$PROTOC" ]; then
+  echo "protoc not found. Install protobuf-compiler, or set PROTOC=/path/to/protoc" >&2
   exit 1
 fi
 

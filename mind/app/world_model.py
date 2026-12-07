@@ -32,10 +32,15 @@ def _weighted(parts: list[tuple[float, float]], default: float) -> float:
 
 
 class WorldModel:
-    def __init__(self, db: Database, registry: FeatureRegistry, settings: Settings):
+    def __init__(self, db: Database, registry: FeatureRegistry | object, settings: Settings):
         self.db = db
-        self.registry = registry
+        self._registry = registry
         self.settings = settings
+
+    def _for_account(self, account_id: str) -> FeatureRegistry:
+        if callable(self._registry):
+            return self._registry(account_id)
+        return self._registry
 
     async def _window(self, account_id: str, at_ms: int) -> Window:
         account = await self.db.fetchone("SELECT tz FROM accounts WHERE id=?", (account_id,))
@@ -78,7 +83,8 @@ class WorldModel:
         window = await self._window(account_id, at)
         if not window.events and last:
             return await self.latest_state(account_id)
-        values, evidence_map, signals_used = self.registry.extract(window)
+        registry = self._for_account(account_id)
+        values, evidence_map, signals_used = registry.extract(window)
         stats = await load_stats(self.db, account_id)
         z_values = {fid: zscore(fid, value, stats.get(fid)) for fid, value in values.items()}
 
@@ -141,7 +147,7 @@ class WorldModel:
             for event_id in ids:
                 if event_id not in evidence_ids:
                     evidence_ids.append(event_id)
-        confidence = _clamp(len(values) / max(len(self.registry.all()), 1))
+        confidence = _clamp(len(values) / max(len(registry.all()), 1))
 
         state_id = ulid(at)
         vector = {
@@ -157,7 +163,7 @@ class WorldModel:
             "signals_used": signals_used,
             "raw": {k: round(v, 4) for k, v in values.items()},
             "z": {k: round(v, 4) for k, v in z_values.items()},
-            "feature_version": self.registry.version,
+            "feature_version": registry.version,
         }
         await self.db.execute(
             "INSERT INTO states(id, account_id, ts_ms, vector_json, evidence_json, feature_version, confidence)"
@@ -168,7 +174,7 @@ class WorldModel:
                 at,
                 json.dumps(vector, ensure_ascii=False),
                 json.dumps(evidence_ids[:12], ensure_ascii=False),
-                self.registry.version,
+                registry.version,
                 round(confidence, 3),
             ),
         )

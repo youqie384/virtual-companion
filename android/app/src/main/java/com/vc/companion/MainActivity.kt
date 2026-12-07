@@ -38,5 +38,6 @@ class MainActivity : ComponentActivity() {
         } else {
             CompanionService.start(this)
         }
+        viewModel.refresh()
     }
 }

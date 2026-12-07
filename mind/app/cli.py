@@ -57,6 +57,8 @@ def _local(cmd: str) -> None:
             result = await runtime.run_policy_once()
         elif cmd == "evaluation":
             result = await runtime.evaluation.run(runtime.account_id)
+        elif cmd == "consolidate":
+            result = await runtime.memory.consolidate_all()
         else:
             result = None
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -114,6 +116,7 @@ def main() -> None:
     sub.add_parser("policy", help="本地立即运行一次开口决策")
     sub.add_parser("discovery", help="本地立即运行信号发现")
     sub.add_parser("evaluation", help="本地立即运行一次评测")
+    sub.add_parser("consolidate", help="本地立即运行一次记忆巩固（合并/晋升/遗忘）")
     act = sub.add_parser("act", help="创建设备操作草稿（调试）")
     act.add_argument("--action", required=True, help="例如 ui.open_app / ui.tap_text")
     act.add_argument("--payload", default="{}", help="JSON 参数，例如 {\"package\":\"com.android.settings\"}")
@@ -122,7 +125,7 @@ def main() -> None:
     rename.add_argument("label")
     args = parser.parse_args()
 
-    if args.cmd in {"intent", "policy", "discovery", "evaluation"}:
+    if args.cmd in {"intent", "policy", "discovery", "evaluation", "consolidate"}:
         _local(args.cmd)
         return
     if args.cmd == "act":

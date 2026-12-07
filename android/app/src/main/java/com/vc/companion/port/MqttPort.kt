@@ -22,6 +22,7 @@ import com.vc.companion.port.v1.Upstream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -52,6 +53,8 @@ class MqttPort(
 
     private val recentFeedback = mutableMapOf<String, Long>()
 
+    private var reconnectDelayMs = 2_000L
+
     var intentHandler: ((PortIntent, String) -> Unit)? = null
     var connectionListener: ((Boolean) -> Unit)? = null
     var onConnected: (() -> Unit)? = null
@@ -65,17 +68,33 @@ class MqttPort(
     fun connect() {
         if (accountId.isBlank() || closed || connecting.getAndSet(true)) return
         runCatching { client?.disconnect() }
-        val mqtt = MqttClient.builder()
+        val builder = MqttClient.builder()
             .useMqttVersion5()
             .identifier(deviceId)
             .serverHost(store.mqttHost)
             .serverPort(store.mqttPort)
-            .buildAsync()
+        if (store.mqttUseTls || store.mqttPort == 8883) {
+            builder.sslWithDefaultConfig()
+        }
+        builder.addDisconnectedListener {
+            connected = false
+            connecting.set(false)
+            connectionListener?.invoke(false)
+            if (!closed) scheduleReconnect()
+        }
+        val mqtt = builder.buildAsync()
         client = mqtt
 
         val connectBuilder = mqtt.connectWith()
             .keepAlive(30)
             .cleanStart(true)
+        store.credential?.takeIf { it.isNotBlank() }?.let { cred ->
+            connectBuilder.simpleAuth()
+                .username(deviceId)
+                .password(cred.toByteArray())
+                .applySimpleAuth()
+        }
+        connectBuilder
             .willPublish()
             .topic(presenceTopic)
             .payload("offline".toByteArray())
@@ -87,6 +106,7 @@ class MqttPort(
         connectBuilder.send().whenComplete { _, error ->
             connecting.set(false)
             if (error == null) {
+                reconnectDelayMs = 2_000L
                 connected = true
                 publishPresence("online")
                 subscribeDown()
@@ -106,9 +126,19 @@ class MqttPort(
         connect()
     }
 
+    fun reconnectNow() {
+        if (closed) return
+        reconnectDelayMs = 2_000L
+        connecting.set(false)
+        connected = false
+        connect()
+    }
+
     private fun scheduleReconnect() {
+        val delayMs = reconnectDelayMs
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(60_000L)
         scope.launch {
-            kotlinx.coroutines.delay(5_000)
+            kotlinx.coroutines.delay(delayMs)
             if (!closed && !connected) connect()
         }
     }
@@ -217,22 +247,27 @@ class MqttPort(
             recentFeedback[key] = now
             if (recentFeedback.size > 100) recentFeedback.clear()
         }
-        enqueue(
-            Upstream.newBuilder()
-                .setAccountId(accountId)
-                .setDeviceId(deviceId)
-                .setSchemaVersion(1)
-                .setFeedback(
-                    Feedback.newBuilder()
-                        .setIntentId(intentId)
-                        .setDeviceId(deviceId)
-                        .setReaction(reaction)
-                        .setLatencyMs(0)
-                        .setNote(note.take(200))
-                        .build()
-                )
-        )
-        flushAsync()
+        val builder = Upstream.newBuilder()
+            .setAccountId(accountId)
+            .setDeviceId(deviceId)
+            .setSchemaVersion(1)
+            .setFeedback(
+                Feedback.newBuilder()
+                    .setIntentId(intentId)
+                    .setDeviceId(deviceId)
+                    .setReaction(reaction)
+                    .setLatencyMs(0)
+                    .setNote(note.take(200))
+                    .build()
+            )
+        val upstream = builder.setMsgId(Ulid.next()).setSentAtMs(ClockSync.nowMs()).build()
+        val ts = System.currentTimeMillis()
+        scope.launch {
+            db.outbox().insert(
+                OutboxMessage(upstream.msgId, upstream.toByteArray(), ts, nextAttemptAt = ts)
+            )
+            flush()
+        }
     }
 
     private fun enqueue(builder: Upstream.Builder) {
@@ -250,6 +285,7 @@ class MqttPort(
     }
 
     suspend fun flush() {
+        pipeline.flush()
         val mqtt = client ?: return
         if (!connected) return
         val now = System.currentTimeMillis()
@@ -260,17 +296,19 @@ class MqttPort(
                 .qos(MqttQos.AT_LEAST_ONCE)
                 .send()
                 .whenComplete { _, error ->
-                    if (error == null) {
-                        scope.launch {
-                            db.outbox().markAttempt(
-                                message.msgId,
-                                System.currentTimeMillis() + 30_000,
-                            )
-                        }
+                    val backoffMs = if (error == null) {
+                        30_000L
+                    } else {
+                        (5_000L shl message.attempts.coerceAtMost(4))
+                    }
+                    scope.launch {
+                        db.outbox().markAttempt(
+                            message.msgId,
+                            System.currentTimeMillis() + backoffMs,
+                        )
                     }
                 }
         }
-        pipeline.flush()
     }
 
     fun disconnect() {
@@ -280,5 +318,6 @@ class MqttPort(
         client?.disconnect()
         client = null
         connectionListener?.invoke(false)
+        scope.cancel()
     }
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -19,11 +20,13 @@ from mind.app.config import load_settings  # noqa: E402
 from mind.app.db import Database  # noqa: E402
 from mind.app.profile_builder import build_evidence, build_profile, load_env_file  # noqa: E402
 
-DEFAULT_SOURCE = Path("/home/wsz/hdd/phone-persona-20261204")
+DEFAULT_SOURCE = os.environ.get("PHONE_BACKUP_DIR", "")
 DEFAULT_DB = ROOT / "data" / "mind.db"
 
 
 async def run(args) -> int:
+    if not args.source:
+        raise SystemExit("请通过 --source 或 PHONE_BACKUP_DIR 指定手机备份目录")
     source = Path(args.source)
     if not (source / "system-data").exists():
         raise SystemExit(f"找不到备份目录：{source}")

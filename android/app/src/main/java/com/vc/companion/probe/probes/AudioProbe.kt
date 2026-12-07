@@ -52,37 +52,39 @@ class AudioProbe(
     override fun onStart() {
         val interval = settings.probeIntervalMs(id, 5_000)
         job = scope.launch {
-            var record: AudioRecord? = null
             try {
                 while (isActive) {
-                    if (record == null) record = open()
-                    val active = record ?: run {
+                    val active = open()
+                    if (active == null) {
                         delay(30_000)
-                        null
-                    } ?: continue
-                    val buffer = ShortArray(1600) // 100ms @16k
-                    val read = active.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        var sum = 0.0
-                        for (index in 0 until read) {
-                            val value = buffer[index].toDouble()
-                            sum += value * value
+                        continue
+                    }
+                    try {
+                        val buffer = ShortArray(1600) // 100ms @16k
+                        val read = active.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            var sum = 0.0
+                            for (index in 0 until read) {
+                                val value = buffer[index].toDouble()
+                                sum += value * value
+                            }
+                            val rms = sqrt(sum / read)
+                            val db = if (rms <= 1e-6) -100.0 else 20 * log10(rms / 32768.0)
+                            emit(
+                                "audio.energy",
+                                mapOf("db" to db.toInt().toString(), "window" to interval.toString()),
+                                confidence = 0.6f,
+                            )
                         }
-                        val rms = sqrt(sum / read)
-                        val db = if (rms <= 1e-6) -100.0 else 20 * log10(rms / 32768.0)
-                        emit(
-                            "audio.energy",
-                            mapOf("db" to db.toInt().toString(), "window" to interval.toString()),
-                            confidence = 0.6f,
-                        )
+                    } finally {
+                        runCatching { active.stop() }
+                        runCatching { active.release() }
                     }
                     delay(interval)
                 }
             } catch (error: Exception) {
                 markError(error)
-            } finally {
-                runCatching { record?.stop() }
-                runCatching { record?.release() }
+                stop()
             }
         }
     }

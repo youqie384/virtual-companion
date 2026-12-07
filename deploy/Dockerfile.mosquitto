@@ -1,2 +1,5 @@
-FROM docker.m.daocloud.io/library/eclipse-mosquitto:2
+# 默认使用官方镜像；国内可在构建时覆盖，例如：
+#   docker build --build-arg MOSQUITTO_IMAGE=docker.m.daocloud.io/library/eclipse-mosquitto:2 -f Dockerfile.mosquitto -t vc-mosquitto:dev .
+ARG MOSQUITTO_IMAGE=eclipse-mosquitto:2
+FROM ${MOSQUITTO_IMAGE}
 COPY mosquitto.conf /mosquitto/config/mosquitto.conf

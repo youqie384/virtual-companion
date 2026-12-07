@@ -41,36 +41,41 @@ async def create_session(db: Database, account_id: str) -> PairingSession:
     sid = ulid()
     exp = now_ms() + CODE_TTL_MS
     await db.execute(
-        "INSERT INTO pairing_sessions(id, token_hash, account_id, created_at_ms, expires_at_ms)"
-        " VALUES (?,?,?,?,?)",
-        (sid, hash_secret(token), account_id, now_ms(), exp),
+        "INSERT INTO pairing_sessions(id, token_hash, code_hash, account_id, created_at_ms, expires_at_ms)"
+        " VALUES (?,?,?,?,?,?)",
+        (sid, hash_secret(token), hash_secret(code), account_id, now_ms(), exp),
     )
     return PairingSession(sid, token, code, account_id, exp)
 
 
 async def claim(db: Database, token: str, device_id: str, form_factor: str, fw: str) -> dict | None:
     row = await db.fetchone(
-        "SELECT * FROM pairing_sessions WHERE token_hash=? AND used=0 ORDER BY created_at_ms DESC LIMIT 1",
+        "SELECT * FROM pairing_sessions WHERE token_hash=? AND used=0 AND confirmed=0"
+        " AND device_id IS NULL ORDER BY created_at_ms DESC LIMIT 1",
         (hash_secret(token),),
     )
     if not row or row["expires_at_ms"] < now_ms():
         return None
     poll_token = secrets.token_urlsafe(24)
     credential = secrets.token_urlsafe(32)
-    await db.execute(
+    updated = await db.execute(
         "UPDATE pairing_sessions SET device_id=?, form_factor=?, fw=?, poll_token_hash=?, credential_plain=?"
-        " WHERE id=?",
+        " WHERE id=? AND device_id IS NULL AND confirmed=0 AND used=0",
         (device_id, form_factor, fw, hash_secret(poll_token), credential, row["id"]),
     )
+    if updated != 1:
+        return None
     return {"device_id": device_id, "poll_token": poll_token, "status": "pending"}
 
 
 async def confirm(db: Database, sid_or_code: str, account_id: str) -> bool:
+    hashed = hash_secret(sid_or_code)
     row = await db.fetchone(
-        "SELECT * FROM pairing_sessions WHERE id=? OR token_hash=? ORDER BY created_at_ms DESC LIMIT 1",
-        (sid_or_code, hash_secret(sid_or_code)),
+        "SELECT * FROM pairing_sessions WHERE (id=? OR token_hash=? OR code_hash=?) AND account_id=?"
+        " ORDER BY created_at_ms DESC LIMIT 1",
+        (sid_or_code, hashed, hashed, account_id),
     )
-    if not row or row["account_id"] != account_id or row["expires_at_ms"] < now_ms():
+    if not row or row["used"] or row["expires_at_ms"] < now_ms():
         return False
     user_token = row["user_token_plain"] or secrets.token_urlsafe(32)
     await db.execute(
@@ -87,6 +92,8 @@ async def poll(db: Database, poll_token: str, settings_public_host: str, mqtt_po
     )
     if not row:
         return None
+    if row["expires_at_ms"] < now_ms():
+        return {"status": "expired"}
     if not row["confirmed"]:
         return {"status": "pending"}
     if row["used"] or not row["credential_plain"]:

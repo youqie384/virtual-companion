@@ -173,15 +173,8 @@ class EvaluationEngine:
         return sorted(row["ts_ms"] for row in rows if is_need_text(row["content"]))
 
     async def _has_delivery_evidence(self, row) -> bool:
-        """投递证据：服务端已发送过，或 TTL 内有屏幕点亮事件；否则只能记 unseen。"""
-        if row["sent_at_ms"] is not None:
-            return True
-        hit = await self.db.fetchone(
-            "SELECT 1 FROM events WHERE account_id=? AND type='sys.screen'"
-            " AND ts_ms BETWEEN ? AND ? AND json_extract(attrs_json, '$.on')='true' LIMIT 1",
-            (row["account_id"], row["created_at_ms"], row["expires_at_ms"]),
-        )
-        return hit is not None
+        """投递证据：必须服务端已发送过；否则只能记 unseen。"""
+        return row["sent_at_ms"] is not None
 
     async def _finalize_unconsumed(self, account_id: str, start: int, now: int) -> list[dict]:
         """只消费尚未进入台账的决策；每条决策最多计一次。"""

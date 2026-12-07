@@ -11,6 +11,7 @@ import com.vc.companion.port.v1.Upstream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,27 +59,33 @@ class EventPipeline(
                 pending.clear()
                 copy
             }
-            val batch = EventBatch.newBuilder().addAllEvents(events).build()
-            val upstream = Upstream.newBuilder()
-                .setMsgId(Ulid.next())
-                .setAccountId(accountId)
-                .setDeviceId(deviceId)
-                .setSentAtMs(ClockSync.nowMs())
-                .setSchemaVersion(1)
-                .setEvents(batch)
-                .build()
             val now = System.currentTimeMillis()
-            db.outbox().insert(
-                OutboxMessage(
-                    msgId = upstream.msgId,
-                    payload = upstream.toByteArray(),
-                    createdAt = now,
-                    nextAttemptAt = now,
+            events.chunked(200).forEach { chunk ->
+                val batch = EventBatch.newBuilder().addAllEvents(chunk).build()
+                val upstream = Upstream.newBuilder()
+                    .setMsgId(Ulid.next())
+                    .setAccountId(accountId)
+                    .setDeviceId(deviceId)
+                    .setSentAtMs(ClockSync.nowMs())
+                    .setSchemaVersion(1)
+                    .setEvents(batch)
+                    .build()
+                db.outbox().insert(
+                    OutboxMessage(
+                        msgId = upstream.msgId,
+                        payload = upstream.toByteArray(),
+                        createdAt = now,
+                        nextAttemptAt = now,
+                    )
                 )
-            )
+            }
             db.outbox().trim(now - 24 * 3600 * 1000L)
         }
     }
 
     suspend fun pendingCount(): Int = db.outbox().count()
+
+    fun close() {
+        scope.cancel()
+    }
 }

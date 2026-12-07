@@ -57,6 +57,20 @@ TONE_PREFIX = {
     "playful": "冒个泡：",
 }
 
+CHANNEL_CAP_MAP = {
+    "notification": {"notification"},
+    "speech": {"speech", "speech.tts"},
+    "hint": {"hint", "widget", "display.text"},
+}
+
+
+def _allowed_channels(caps: set[str]) -> set[str]:
+    allowed = {"notification"}
+    for channel, required in CHANNEL_CAP_MAP.items():
+        if caps & required:
+            allowed.add(channel)
+    return allowed
+
 
 def account_date(ts_ms: int, tz: str) -> str:
     return datetime.fromtimestamp(ts_ms / 1000, tz=ZoneInfo(tz)).strftime("%Y-%m-%d")
@@ -159,7 +173,7 @@ class PolicyEngine:
             return (None, "recent_intent") if with_reason else None
 
         caps = await self._device_caps(device_id)
-        channel = _pick(json.loads(policy["channel_prior"]), policy["explore_rate"], caps)
+        channel = _pick(json.loads(policy["channel_prior"]), policy["explore_rate"], _allowed_channels(caps))
         tone = _pick(json.loads(policy["tone_prior"]), policy["explore_rate"],
                      {"gentle", "concise", "playful"})
         situation = await self.db.fetchone(
@@ -168,7 +182,7 @@ class PolicyEngine:
         hour = datetime.fromtimestamp(ts / 1000, tz=ZoneInfo(tz)).hour
         text = await self.compose_text(state, situation["label"] if situation else None, tone, hour)
         intent_id = ulid(ts)
-        dedupe_key = f"{situation_id}:{date}"
+        dedupe_key = f"{situation_id}:{ts // DEDUPE_WINDOW_MS}"
         kind = {"speech": "SPEAK", "notification": "NOTIFY", "hint": "HINT", "widget": "HINT"}.get(
             channel, "NOTIFY"
         )
@@ -279,6 +293,16 @@ class PolicyEngine:
                                      False, "no_policy", 0.0, availability)
             return None
         weight = policy["weight"]
+        signals_used = state.get("signals_used") or []
+        if signals_used:
+            placeholders = ",".join("?" for _ in signals_used)
+            sig_rows = await self.db.fetchall(
+                f"SELECT weight FROM signal_weights WHERE account_id=? AND status='active'"
+                f" AND signal_id IN ({placeholders})",
+                (account_id, *signals_used),
+            )
+            signal_bonus = min(0.4, sum(float(r["weight"]) for r in sig_rows))
+            weight = min(1.0, weight + signal_bonus)
         if availability == "resting":
             weight *= 0.3
         elif availability == "cautious":

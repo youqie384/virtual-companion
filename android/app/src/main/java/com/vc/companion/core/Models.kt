@@ -7,6 +7,9 @@ data class MemoryItem(
     val kind: String,
     val content: String,
     val createdAtMs: Long,
+    val layer: String = "long",
+    val retention: Double = 1.0,
+    val confidence: Double = 0.7,
 )
 
 data class CommitmentItem(

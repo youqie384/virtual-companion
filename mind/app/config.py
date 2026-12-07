@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import secrets
 from dataclasses import dataclass
@@ -40,8 +41,11 @@ class Settings:
     tz: str
     llm_embed_model: str = "text-embedding-3-small"
     llm_memory_extract: bool = True
+    llm_memory_reconcile: bool = True
+    llm_memory_summarize: bool = True
     cors_origins: tuple[str, ...] = ()
     dev_token_file: Path | None = None
+    require_device_credential: bool = True
 
     @property
     def mqtt_tls(self) -> bool:
@@ -55,7 +59,9 @@ def _load_dev_token(data_dir: Path, rotate: bool) -> tuple[str, Path]:
     if configured:
         return configured, token_path
     if not rotate and token_path.exists():
-        return token_path.read_text(encoding="utf-8").strip(), token_path
+        existing = token_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing, token_path
     token = secrets.token_urlsafe(32)
     if rotate:
         token_path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +73,8 @@ def _load_dev_token(data_dir: Path, rotate: bool) -> tuple[str, Path]:
 def load_settings(rotate_token: bool = False) -> Settings:
     data_dir = Path(_env("MIND_DATA_DIR", str(DEFAULT_DATA)))
     data_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(data_dir, 0o700)
     os.environ.setdefault("TZ", "Asia/Shanghai")
     dev_token, dev_token_file = _load_dev_token(data_dir, rotate_token)
     cors = tuple(
@@ -93,6 +101,9 @@ def load_settings(rotate_token: bool = False) -> Settings:
         tz=_env("MIND_TZ", "Asia/Shanghai"),
         llm_embed_model=_env("MIND_LLM_EMBED_MODEL", "text-embedding-3-small"),
         llm_memory_extract=_env("MIND_LLM_MEMORY_EXTRACT", "1") == "1",
+        llm_memory_reconcile=_env("MIND_MEMORY_RECONCILE", "1") == "1",
+        llm_memory_summarize=_env("MIND_MEMORY_SUMMARIZE", "1") == "1",
         cors_origins=cors,
         dev_token_file=dev_token_file,
+        require_device_credential=_env("MIND_REQUIRE_DEVICE_CREDENTIAL", "1") == "1",
     )

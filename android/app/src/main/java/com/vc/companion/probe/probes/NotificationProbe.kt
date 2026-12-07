@@ -1,7 +1,9 @@
 package com.vc.companion.probe.probes
 
 import android.app.Notification
+import android.app.Person
 import android.content.Context
+import android.os.Build
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import com.vc.companion.AppGraph
@@ -50,8 +52,12 @@ class NotificationProbe(
     }
 
     private fun senderIdentity(notification: Notification): String? {
-        val people = notification.extras.getCharSequence(Notification.EXTRA_PEOPLE)
-        if (!people.isNullOrBlank()) return people.toString()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            val peopleList = notification.extras.getParcelableArrayList<Person>(Notification.EXTRA_PEOPLE_LIST)
+            val firstPerson = peopleList?.firstOrNull()?.name?.toString()
+            if (!firstPerson.isNullOrBlank()) return firstPerson
+        }
         // 只把标题当作发送者标识，不读取正文；无 sender 时宁可不发。
         val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE)
         return title?.toString()?.takeIf { it.isNotBlank() }

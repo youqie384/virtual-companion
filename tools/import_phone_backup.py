@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-DEFAULT_SOURCE = Path("/home/wsz/hdd/phone-persona-20261204")
+DEFAULT_SOURCE = os.environ.get("PHONE_BACKUP_DIR", "")
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "mind.db"
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -153,6 +153,8 @@ def main() -> int:
     parser.add_argument("--no-profile", action="store_true", help="只导入统计与事件，不调用 LLM 归纳画像")
     args = parser.parse_args()
 
+    if not args.source:
+        raise SystemExit("请通过 --source 或 PHONE_BACKUP_DIR 指定手机备份目录")
     source = Path(args.source)
     if not (source / "system-data").exists():
         raise SystemExit(f"找不到备份目录：{source}")
@@ -176,11 +178,19 @@ def main() -> int:
             if exists:
                 skipped += 1
                 continue
+            memory_id = f"memo_{now}_{created}"
             connection.execute(
                 "INSERT INTO memories(id, account_id, kind, content, source_ids_json, commitment_id,"
-                " embedding, created_at_ms) VALUES (?,?,?,?,?,?,?,?)",
-                (f"memo_{now}_{created}", args.account, kind, content[:2000],
-                 '["phone_backup_20261204"]', None, None, now),
+                " embedding, layer, importance, stability_days, last_access_ms, access_count,"
+                " created_at_ms, valid_from_ms, confidence, evidence_count)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (memory_id, args.account, kind, content[:2000],
+                 '["phone_backup_20261204"]', None, None,
+                 "long", 0.7, 180.0, now, 0, now, now, 0.8, 1),
+            )
+            connection.execute(
+                "INSERT INTO memories_fts(memory_id, content) VALUES (?,?)",
+                (memory_id, content[:2000]),
             )
             created += 1
         existing_events = connection.execute(

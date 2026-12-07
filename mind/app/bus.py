@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import gzip
 import logging
+import zlib
 from typing import Awaitable, Callable
 
 import paho.mqtt.client as mqtt
@@ -13,6 +13,26 @@ from .config import Settings
 from .proto.port.v1 import envelope_pb2
 
 log = logging.getLogger("mind.bus")
+
+MAX_COMPRESSED_BYTES = 64 * 1024
+MAX_DECOMPRESSED_BYTES = 1024 * 1024
+MAX_GZIP_RATIO = 30.0
+
+
+def decompress_gzip_limited(payload: bytes) -> bytes:
+    """限长流式解压，防范 gzip 炸弹与超限包。"""
+    if len(payload) > MAX_COMPRESSED_BYTES:
+        raise ValueError("compressed_too_large")
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = decompressor.decompress(payload, MAX_DECOMPRESSED_BYTES + 1)
+    if len(out) > MAX_DECOMPRESSED_BYTES or decompressor.unconsumed_tail:
+        raise ValueError("decompressed_too_large")
+    out += decompressor.flush()
+    if len(out) > MAX_DECOMPRESSED_BYTES:
+        raise ValueError("decompressed_too_large")
+    if len(out) > MAX_COMPRESSED_BYTES and payload and (len(out) / len(payload)) > MAX_GZIP_RATIO:
+        raise ValueError("compression_ratio_exceeded")
+    return out
 
 UpstreamHandler = Callable[[str, str, bytes], Awaitable[None]]
 PresenceHandler = Callable[[str, str, str], Awaitable[None]]
@@ -91,7 +111,11 @@ class MqttBus:
                         if key == "content-encoding":
                             encoding = value
                 if encoding == "gzip":
-                    payload = gzip.decompress(payload)
+                    try:
+                        payload = decompress_gzip_limited(payload)
+                    except (ValueError, zlib.error) as exc:
+                        log.warning("rejected gzip payload from %s: %s", device_id, exc)
+                        return
                 future = asyncio.run_coroutine_threadsafe(
                     self.on_upstream(account_id, device_id, payload), self.loop
                 )

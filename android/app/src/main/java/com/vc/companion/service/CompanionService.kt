@@ -50,13 +50,30 @@ class CompanionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RECONNECT -> {
+                startForegroundCompat()
+                ensureStarted()
+                port?.reconnectNow()
+                return START_STICKY
+            }
+            ACTION_REFRESH_FGS -> {
+                startForegroundCompat()
+                ensureStarted()
+                probeManager?.setEnabled("audio", AppGraph.settings.audioEnabled)
+                probeManager?.startAll()
+                return START_STICKY
+            }
+            else -> {
+                startForegroundCompat()
+                ensureStarted()
+                return START_STICKY
+            }
         }
-        startForegroundCompat()
-        ensureStarted()
-        return START_STICKY
     }
 
     private fun ensureStarted() {
@@ -140,7 +157,7 @@ class CompanionService : Service() {
         return NotificationCompat.Builder(this, "service")
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(if (connected) "心智已连接，正在按你的节奏观察" else "正在连接心智…")
+            .setContentText(if (connected) "已连接，正在后台运行" else "正在连接服务…")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open)
@@ -181,6 +198,7 @@ class CompanionService : Service() {
         port = null
         AppGraph.mqtt = null
         AppGraph.pipeline = null
+        pipeline?.close()
         pipeline = null
         scope.cancel()
         super.onDestroy()
@@ -192,15 +210,26 @@ class CompanionService : Service() {
         private const val NOTIFICATION_ID = 42
         const val ACTION_START = "com.vc.companion.START"
         const val ACTION_STOP = "com.vc.companion.STOP"
+        const val ACTION_RECONNECT = "com.vc.companion.RECONNECT"
+        const val ACTION_REFRESH_FGS = "com.vc.companion.REFRESH_FGS"
 
         fun start(context: Context) {
             val intent = Intent(context, CompanionService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(context, intent)
         }
 
+        fun reconnect(context: Context) {
+            val intent = Intent(context, CompanionService::class.java).setAction(ACTION_RECONNECT)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun refreshForeground(context: Context) {
+            val intent = Intent(context, CompanionService::class.java).setAction(ACTION_REFRESH_FGS)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
         fun stop(context: Context) {
-            val intent = Intent(context, CompanionService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            context.stopService(Intent(context, CompanionService::class.java))
         }
     }
 }

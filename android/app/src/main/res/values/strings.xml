@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">她</string>
-    <string name="channel_companion">她想说的话</string>
-    <string name="channel_service">连接状态</string>
-    <string name="service_running">心智已连接</string>
-    <string name="accessibility_description">让她在你确认后帮你打开应用、点击、输入和滑动。支付/银行类应用与密码框默认拦截，每次操作都需要你确认。</string>
+    <string name="app_name">智能伙伴</string>
+    <string name="channel_companion">助手消息</string>
+    <string name="channel_service">后台连接</string>
+    <string name="service_running">助手已连接</string>
+    <string name="accessibility_description">在你确认后协助执行打开应用、点击、输入和滑动操作。支付/银行类应用与密码框默认拦截。</string>
 </resources>

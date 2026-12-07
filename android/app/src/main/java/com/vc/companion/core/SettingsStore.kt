@@ -4,17 +4,28 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.vc.companion.BuildConfig
 import java.util.UUID
 
 class SettingsStore(context: Context) {
 
-    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
-        context,
-        "vc_secure",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+    private val prefs: SharedPreferences = createSecurePrefs(context)
+
+    private fun createSecurePrefs(context: Context): SharedPreferences {
+        val open = {
+            EncryptedSharedPreferences.create(
+                context,
+                "vc_secure",
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+        return runCatching { open() }.getOrElse {
+            runCatching { context.deleteSharedPreferences("vc_secure") }
+            open()
+        }
+    }
 
     var serverUrl: String
         get() = prefs.getString("server_url", "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000"
@@ -54,6 +65,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("mqtt_port", 1883)
         set(value) = prefs.edit().putInt("mqtt_port", value).apply()
 
+    var mqttUseTls: Boolean
+        get() = prefs.getBoolean("mqtt_use_tls", !BuildConfig.DEBUG || mqttPort == 8883)
+        set(value) = prefs.edit().putBoolean("mqtt_use_tls", value).apply()
+
     var audioEnabled: Boolean
         get() = prefs.getBoolean("audio_enabled", false)
         set(value) = prefs.edit().putBoolean("audio_enabled", value).apply()
@@ -66,6 +81,21 @@ class SettingsStore(context: Context) {
     var screenReadEnabled: Boolean
         get() = prefs.getBoolean("screen_read_enabled", false)
         set(value) = prefs.edit().putBoolean("screen_read_enabled", value).apply()
+
+    /** 高权限模式：在有效期内，设备操作草稿无需逐次确认；30 分钟后自动失效。 */
+    var highPrivilegeUntilMs: Long
+        get() = prefs.getLong("high_privilege_until_ms", 0L)
+        set(value) = prefs.edit().putLong("high_privilege_until_ms", value).apply()
+
+    fun highPrivilegeActive(): Boolean = System.currentTimeMillis() < highPrivilegeUntilMs
+
+    fun enableHighPrivilege(minutes: Long = 30) {
+        highPrivilegeUntilMs = System.currentTimeMillis() + minutes * 60_000
+    }
+
+    fun disableHighPrivilege() {
+        highPrivilegeUntilMs = 0L
+    }
 
     fun probeEnabled(id: String, default: Boolean = true): Boolean =
         prefs.getBoolean("probe_enabled_$id", default)

@@ -5,13 +5,13 @@
 `notif.meta` 事件的增量条数，形成“开=有、关=无”的正向/负向对照。
 
 依赖：
-  - 心智服务运行中（默认 /home/wsz/Desktop/trea/virtual-companion/data/mind.db）
+  - 心智服务运行中（默认读取 <仓库>/data/mind.db，可用 --db 覆盖）
   - App 已配对，通知使用权已开启，当前停在状态页可滚动到探针列表
   - adb 可执行；模拟器 adb 为 root 时自动用 `su 2000` 以 shell 身份发通知
 
 用法：
-  ../.venv/bin/python tools/verify_notif_privacy.py
-  ../.venv/bin/python tools/verify_notif_privacy.py --serial emulator-5554 --wait 45
+  python tools/verify_notif_privacy.py
+  python tools/verify_notif_privacy.py --serial emulator-5554 --wait 45 --adb /path/to/adb
 """
 from __future__ import annotations
 
@@ -164,8 +164,8 @@ def resolve_adb(binary: str) -> str:
     if shutil.which(binary):
         return binary
     for candidate in (
-        "/home/wsz/Android/sdk/platform-tools/adb",
         str(Path.home() / "Android" / "Sdk" / "platform-tools" / "adb"),
+        str(Path.home() / "Android" / "sdk" / "platform-tools" / "adb"),
     ):
         if Path(candidate).exists():
             return candidate

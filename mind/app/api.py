@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import json
@@ -41,6 +42,11 @@ class RenameBody(BaseModel):
     label: str
 
 
+class MergeBody(BaseModel):
+    keep_id: str
+    merge_id: str
+
+
 class OnboardingBody(BaseModel):
     answers: dict[str, str]
 
@@ -49,6 +55,7 @@ class DraftConfirmBody(BaseModel):
     action: str
     payload: dict
     intent_id: str | None = None
+    auto: bool = False
 
 
 def create_app(runtime: Runtime) -> FastAPI:
@@ -62,11 +69,17 @@ def create_app(runtime: Runtime) -> FastAPI:
         allow_credentials=False,
     )
 
+    async def _account_active(account_id: str) -> bool:
+        row = await runtime.db.fetchone("SELECT status FROM accounts WHERE id=?", (account_id,))
+        return bool(row and row["status"] == "active")
+
     async def identity(authorization: str | None = Header(default=None)) -> dict:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
         token = authorization.split(" ", 1)[1].strip()
-        if hmac.compare_digest(token, runtime.settings.dev_token):
+        if runtime.settings.dev_token and hmac.compare_digest(token, runtime.settings.dev_token):
+            if not await _account_active(runtime.account_id):
+                raise HTTPException(403, "account inactive")
             return {"account_id": runtime.account_id, "actor": "user", "device_id": None}
         user = await pairing.verify_user_token(runtime.db, token)
         if user:
@@ -133,23 +146,35 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.websocket("/api/v1/chat/ws")
     async def chat_ws(websocket: WebSocket):
-        await websocket.accept()
-        token = websocket.query_params.get("token", "")
-        if hmac.compare_digest(token, runtime.settings.dev_token):
-            account_id = runtime.account_id
-        else:
+        auth_header = websocket.headers.get("authorization", "")
+        token = ""
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+        if not token:
+            token = websocket.query_params.get("token", "").strip()
+        account_id: str | None = None
+        if token and runtime.settings.dev_token and hmac.compare_digest(token, runtime.settings.dev_token):
+            if await _account_active(runtime.account_id):
+                account_id = runtime.account_id
+        elif token:
             user = await pairing.verify_user_token(runtime.db, token)
             if user:
                 account_id = user["account_id"]
             else:
                 info = await pairing.verify_device_token(runtime.db, token)
-                if not info:
-                    await websocket.close(code=4401)
-                    return
-                account_id = info["account_id"]
+                if info:
+                    account_id = info["account_id"]
+        if not account_id:
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
         try:
             while True:
-                payload = await websocket.receive_json()
+                try:
+                    payload = await asyncio.wait_for(websocket.receive_json(), timeout=300)
+                except asyncio.TimeoutError:
+                    await websocket.close(code=1000)
+                    return
                 text = str(payload.get("text", "")).strip()
                 if not text:
                     continue
@@ -243,6 +268,19 @@ def create_app(runtime: Runtime) -> FastAPI:
         await runtime.situations.rename(ident["account_id"], situation_id, body.label[:40])
         return {"ok": True}
 
+    @app.post("/api/v1/situations/merge")
+    async def merge_situations(body: MergeBody, ident: dict = Depends(require_user)):
+        await runtime.situations.merge(ident["account_id"], body.keep_id, body.merge_id)
+        await log(runtime.db, ident["account_id"], ident["actor"], "situation.merge", "situation", body.keep_id)
+        return {"ok": True}
+
+    @app.delete("/api/v1/situations/{situation_id}")
+    async def delete_situation(situation_id: str, ident: dict = Depends(require_user)):
+        if not await runtime.situations.delete(ident["account_id"], situation_id):
+            raise HTTPException(400, "cannot delete situation")
+        await log(runtime.db, ident["account_id"], ident["actor"], "situation.delete", "situation", situation_id)
+        return {"ok": True}
+
     @app.get("/api/v1/memory")
     async def memories(ident: dict = Depends(identity)):
         return {"memories": await runtime.memory.list(ident["account_id"])}
@@ -265,17 +303,16 @@ def create_app(runtime: Runtime) -> FastAPI:
     async def confirm_draft(body: DraftConfirmBody, ident: dict = Depends(require_user)):
         """ACT 草稿确认：用户会话校验后执行白名单动作，设备凭据不可调用。"""
         account_id = ident["account_id"]
-        action = body.action
-        payload = body.payload
-        if body.intent_id:
-            draft = await runtime.drafts.get(account_id, body.intent_id)
-            if not draft:
-                raise HTTPException(404, "draft not found or expired")
-            if draft["action"] != body.action:
-                raise HTTPException(400, "draft action mismatch")
-            # 以服务端保存的草稿参数为准，避免客户端篡改。
-            action = draft["action"]
-            payload = draft["payload"]
+        if not body.intent_id:
+            raise HTTPException(400, "intent_id required")
+        draft = await runtime.drafts.get(account_id, body.intent_id)
+        if not draft:
+            raise HTTPException(404, "draft not found or expired")
+        if draft["action"] != body.action:
+            raise HTTPException(400, "draft action mismatch")
+        # 以服务端保存的草稿参数为准，避免客户端篡改。
+        action = draft["action"]
+        payload = draft["payload"]
         if action not in SUPPORTED_DRAFT_ACTIONS:
             raise HTTPException(400, "unsupported draft action")
         if action.startswith("ui."):
@@ -284,10 +321,13 @@ def create_app(runtime: Runtime) -> FastAPI:
                 raise HTTPException(400, error)
             if body.intent_id:
                 await runtime.drafts.mark(account_id, body.intent_id, "acked")
-            await log(runtime.db, account_id, ident["actor"], "draft.confirm", "ui",
+            await log(runtime.db, account_id, ident["actor"],
+                      "draft.auto_confirm" if body.auto else "draft.confirm", "ui",
                       body.intent_id or action)
             # 设备拿到执行参数后由无障碍服务执行；服务端不落承诺。
             return {"ok": True, "execute": {"action": action, "payload": payload}}
+        if body.auto:
+            raise HTTPException(400, "auto confirm is only allowed for ui actions")
         content = str(payload.get("content", "")).strip()[:500]
         if not content:
             raise HTTPException(400, "empty draft content")
@@ -326,7 +366,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/v1/onboarding")
-    async def onboarding(body: OnboardingBody, ident: dict = Depends(identity)):
+    async def onboarding(body: OnboardingBody, ident: dict = Depends(require_user)):
         account_id = ident["account_id"]
         answers = {key[:64]: value[:500] for key, value in body.answers.items()}
         persona = {
@@ -350,9 +390,13 @@ def create_app(runtime: Runtime) -> FastAPI:
                 (account_id, key, value, "onboarding", now_ms()),
             )
         if answers.get("name"):
-            await runtime.memory.add(account_id, f"希望被叫作「{answers['name']}」")
+            await runtime.memory.add(
+                account_id, f"希望被叫作「{answers['name']}」", layer="long", importance=0.9
+            )
         if answers.get("goals"):
-            await runtime.memory.add(account_id, f"最近在意的事：{answers['goals']}")
+            await runtime.memory.add(
+                account_id, f"最近在意的事：{answers['goals']}", layer="long", importance=0.8
+            )
         await log(runtime.db, account_id, ident["actor"], "trait.onboarding", "trait_profile", account_id)
         return {"ok": True}
 

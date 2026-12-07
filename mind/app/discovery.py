@@ -262,6 +262,8 @@ async def _mine_precursors(db: Database, account_id: str, train_start: int, at: 
             continue
         for key in ("availability", "energy"):
             value = vector.get(key)
+            if key == "availability" and isinstance(value, str):
+                value = {"open": 1.0, "cautious": 0.5, "resting": 0.0}.get(value)
             if isinstance(value, (int, float)):
                 series[key].append((row["ts_ms"], float(value)))
 
@@ -321,9 +323,13 @@ async def run(db: Database, account_id: str, registry=None, at_ms: int | None = 
     )
     if not intents:
         return []
-    replied_total = sum(1 for row in intents if row["reaction"] == 2)
-    total = len(intents)
-    if total < MIN_EXPOSURE:
+    train_intents = [row for row in intents if row["created_at_ms"] < holdout_start]
+    holdout_intents = [row for row in intents if row["created_at_ms"] >= holdout_start]
+    train_total = len(train_intents)
+    train_replied = sum(1 for row in train_intents if row["reaction"] == 2)
+    holdout_total = len(holdout_intents)
+    holdout_replied = sum(1 for row in holdout_intents if row["reaction"] == 2)
+    if len(intents) < MIN_EXPOSURE:
         return []
 
     account = await db.fetchone("SELECT tz FROM accounts WHERE id=?", (account_id,))
@@ -373,8 +379,8 @@ async def run(db: Database, account_id: str, registry=None, at_ms: int | None = 
         required_support = MIN_SUPPORT if kind == "type" else MIN_PATTERN_SUPPORT
         if exposure < required_exposure or support < required_support:
             continue
-        train_lift = _lift(support, exposure, replied_total, total)
-        holdout_lift = _lift(holdout_support, holdout_exposure, replied_total, total)
+        train_lift = _lift(support, exposure, train_replied, train_total)
+        holdout_lift = _lift(holdout_support, holdout_exposure, holdout_replied, holdout_total)
         qualified = train_lift > 1.0 and holdout_exposure >= MIN_HOLDOUT_EXPOSURE and holdout_lift > 1.0
         signal_id = _signal_id(account_id, signature)
         weight = min(MAX_SIGNAL_WEIGHT, 0.05 + 0.05 * math.log2(max(train_lift, 1.0) + 1.0))
@@ -406,6 +412,8 @@ async def run(db: Database, account_id: str, registry=None, at_ms: int | None = 
         prior = await db.fetchone(
             "SELECT * FROM signal_weights WHERE account_id=? AND signal_id=?", (account_id, signal_id)
         )
+        if prior and prior["status"] == "retired":
+            continue
         old_weight = prior["weight"] if prior else 0.0
         if prior:
             await db.execute(

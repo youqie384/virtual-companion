@@ -68,6 +68,9 @@ class ApiClient(private val store: SettingsStore) {
                 kind = item.optString("kind"),
                 content = item.optString("content"),
                 createdAtMs = item.optLong("created_at_ms"),
+                layer = item.optString("layer", "long"),
+                retention = item.optDouble("retention", 1.0),
+                confidence = item.optDouble("confidence", 0.7),
             )
         }
     }
@@ -95,13 +98,15 @@ class ApiClient(private val store: SettingsStore) {
         execute(authRequest("/api/v1/commitments/$commitmentId/complete").post("{}".toRequestBody(jsonType)).build())
     }
 
-    suspend fun confirmDraft(action: String, payloadJson: String, intentId: String? = null): JSONObject =
+    suspend fun confirmDraft(action: String, payloadJson: String, intentId: String? = null,
+                             auto: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
             val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
             val body = JSONObject()
                 .put("action", action)
                 .put("payload", payload)
             intentId?.let { body.put("intent_id", it) }
+            if (auto) body.put("auto", true)
             execute(authRequest("/api/v1/drafts/confirm").post(body.toString().toRequestBody(jsonType)).build())
         }
 
@@ -247,6 +252,9 @@ class ApiClient(private val store: SettingsStore) {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                if (response.code == 401 && store.userToken != null) {
+                    throw ApiException("登录会话已过期，请在设置中重新配对")
+                }
                 throw ApiException("HTTP ${response.code}: ${text.take(200)}")
             }
             return if (text.isBlank()) JSONObject() else JSONObject(text)

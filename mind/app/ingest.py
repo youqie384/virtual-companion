@@ -115,6 +115,23 @@ class Ingest:
             self._ack(account_id, device_id, message.msg_id, envelope_pb2.Ack.REJECTED, "schema_too_new")
             return
 
+        acc_row = await self.db.fetchone("SELECT status FROM accounts WHERE id=?", (account_id,))
+        if not acc_row or acc_row["status"] != "active":
+            self._ack(account_id, device_id, message.msg_id, envelope_pb2.Ack.REJECTED, "account_inactive")
+            return
+        if getattr(self.settings, "require_device_credential", True):
+            cred = await self.db.fetchone(
+                "SELECT 1 FROM device_credentials WHERE device_id=? AND account_id=?"
+                " AND revoked_at_ms IS NULL",
+                (device_id, account_id),
+            )
+            if not cred:
+                self._ack(
+                    account_id, device_id, message.msg_id,
+                    envelope_pb2.Ack.REJECTED, "unauthorized_device",
+                )
+                return
+
         device = await self.db.fetchone("SELECT account_id FROM devices WHERE id=?", (device_id,))
         body = message.WhichOneof("body")
         if device and device["account_id"] != account_id:
@@ -128,10 +145,6 @@ class Ingest:
         if duplicate:
             self._ack(account_id, device_id, message.msg_id, envelope_pb2.Ack.OK, "duplicate")
             return
-        await self.db.execute(
-            "INSERT INTO dedupe(msg_id, account_id, first_seen_ms, expire_ms) VALUES (?,?,?,?)",
-            (message.msg_id, account_id, now_ms(), now_ms() + DEDUPE_TTL_MS),
-        )
 
         if body == "manifest":
             await self.registry.handle_manifest(account_id, device_id, message.manifest, message.device_id)
@@ -151,6 +164,10 @@ class Ingest:
             self._ack(account_id, device_id, message.msg_id, envelope_pb2.Ack.REJECTED, "empty_body")
             return
 
+        await self.db.execute(
+            "INSERT OR IGNORE INTO dedupe(msg_id, account_id, first_seen_ms, expire_ms) VALUES (?,?,?,?)",
+            (message.msg_id, account_id, now_ms(), now_ms() + DEDUPE_TTL_MS),
+        )
         self._ack(account_id, device_id, message.msg_id, envelope_pb2.Ack.OK)
 
     async def _handle_events(self, account_id: str, device_id: str,

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -38,6 +40,14 @@ class CompanionAccessibilityService : AccessibilityService() {
             "com.bankcomm", "com.cmbchina", "com.chinamworld", "com.ccb", "com.spdb",
             "com.cib", "com.psbc", "com.bankofbeijing", "com.pingan.paces",
             "com.xiaomi.wallet", "com.mipay.wallet", "com.android.vending.billing",
+            "com.x8bit.bitwarden", "com.agilebits.onepassword", "com.lastpass.lpandroid",
+            "keepass2android.keepass2android", "com.kunzisoft.keepass.free",
+        )
+
+        private val INTERACTION_BLOCKED_PREFIXES = listOf(
+            "com.android.settings", "com.android.packageinstaller",
+            "com.google.android.packageinstaller", "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
         )
 
         fun isConnected(): Boolean = instance != null
@@ -51,6 +61,9 @@ class CompanionAccessibilityService : AccessibilityService() {
         fun isBlocked(packageName: String): Boolean =
             BLOCKED_PREFIXES.any { packageName == it || packageName.startsWith("$it.") }
 
+        fun isInteractionBlocked(packageName: String): Boolean =
+            INTERACTION_BLOCKED_PREFIXES.any { packageName == it || packageName.startsWith("$it.") }
+
         /** 由 IntentActionReceiver 在用户确认后调用；返回是否执行成功。 */
         fun execute(action: String, payloadJson: String): Boolean {
             val service = instance ?: return false
@@ -61,13 +74,20 @@ class CompanionAccessibilityService : AccessibilityService() {
 
     private var lastScreenHash = 0
     private var lastScreenAt = 0L
+    private var gestureThread: HandlerThread? = null
+    private var gestureHandler: Handler? = null
 
     override fun onServiceConnected() {
         instance = this
+        gestureThread = HandlerThread("vc-gesture").apply { start() }
+        gestureHandler = gestureThread?.looper?.let { Handler(it) }
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        gestureThread?.quitSafely()
+        gestureThread = null
+        gestureHandler = null
         super.onDestroy()
     }
 
@@ -90,16 +110,20 @@ class CompanionAccessibilityService : AccessibilityService() {
         // 从通知栏确认时，通知 shade 会挡在前台；先收起它，否则点按/输入会作用在 shade 上。
         val shadeClosed = collapseShadeIfNeeded()
         if (shadeClosed && action == "ui.global" && payload.optString("name") == "back") return true
+        val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (action in setOf("ui.tap_text", "ui.input_text", "ui.swipe") &&
+            activePkg.isNotBlank() && (isBlocked(activePkg) || isInteractionBlocked(activePkg))
+        ) {
+            toast("高风险应用已拦截")
+            return false
+        }
         return when (action) {
             "ui.open_app" -> openApp(payload.optString("package"))
             "ui.tap_text" -> tapText(payload.optString("text"))
             "ui.input_text" -> inputText(payload.optString("text"))
             "ui.swipe" -> swipe(payload.optString("direction"))
             "ui.global" -> global(payload.optString("name"))
-            "ui.read_screen" -> {
-                emitScreen(rootInActiveWindow?.packageName?.toString().orEmpty())
-                true
-            }
+            "ui.read_screen" -> emitScreen(activePkg)
             else -> false
         }
     }
@@ -177,16 +201,16 @@ class CompanionAccessibilityService : AccessibilityService() {
         return performGlobalAction(action)
     }
 
-    private fun emitScreen(packageName: String) {
-        if (!AppGraph.settings.screenReadEnabled || packageName.isBlank() || isBlocked(packageName)) return
+    private fun emitScreen(packageName: String): Boolean {
+        if (!AppGraph.settings.screenReadEnabled || packageName.isBlank() || isBlocked(packageName)) return false
         val root = rootInActiveWindow
         // 不回读自己的界面，避免把 App 内文案当成用户屏幕内容。
-        if (root?.packageName?.toString() == this.packageName) return
+        if (root?.packageName?.toString() == this.packageName) return false
         val app = root?.packageName?.toString().takeUnless { it.isNullOrBlank() } ?: packageName
         val text = snapshot(root)
-        if (text.isBlank()) return
+        if (text.isBlank()) return false
         val hash = text.hashCode()
-        if (hash == lastScreenHash) return
+        if (hash == lastScreenHash) return false
         lastScreenHash = hash
         AppGraph.pipeline?.emit("ui.screen", mapOf(
             "app" to app,
@@ -194,16 +218,17 @@ class CompanionAccessibilityService : AccessibilityService() {
             "source" to "accessibility",
         ))
         AppGraph.pipeline?.flushAsync()
+        return true
     }
 
     private fun snapshot(root: AccessibilityNodeInfo?): String {
         val builder = StringBuilder()
         collectText(root, builder, 0)
-        return builder.toString().trim().take(1500)
+        return builder.toString().trim().take(1000)
     }
 
     private fun collectText(node: AccessibilityNodeInfo?, builder: StringBuilder, depth: Int) {
-        if (node == null || depth > 30 || builder.length >= 1500) return
+        if (node == null || depth > 30 || builder.length >= 1000) return
         if (node.isPassword) {
             builder.append("[密码] ")
         } else {
@@ -216,7 +241,7 @@ class CompanionAccessibilityService : AccessibilityService() {
         }
         for (index in 0 until node.childCount) {
             collectText(node.getChild(index), builder, depth + 1)
-            if (builder.length >= 1500) return
+            if (builder.length >= 1000) return
         }
     }
 
@@ -267,7 +292,7 @@ class CompanionAccessibilityService : AccessibilityService() {
             override fun onCancelled(description: GestureDescription?) {
                 latch.countDown()
             }
-        }, null)
+        }, gestureHandler)
         if (!sent) return false
         latch.await(3, TimeUnit.SECONDS)
         return ok

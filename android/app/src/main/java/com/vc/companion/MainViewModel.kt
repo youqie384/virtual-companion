@@ -12,10 +12,12 @@ import com.vc.companion.core.MemoryItem
 import com.vc.companion.core.StatusView
 import com.vc.companion.sensors.CompanionAccessibilityService
 import com.vc.companion.service.CompanionService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class UiState(
     val paired: Boolean,
@@ -92,10 +94,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 mqttHost = result.optString("mqtt_host", "10.0.2.2"),
                                 mqttPort = result.optInt("mqtt_port", 1883),
                             )
-                            settings.onboardingDone = false
+                            settings.onboardingDone = true
                             _state.value = _state.value.copy(
                                 paired = true,
-                                onboardingDone = false,
+                                onboardingDone = true,
                                 busy = false,
                                 pairingStatus = null,
                                 message = "配对成功",
@@ -123,21 +125,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = _state.value.copy(busy = true)
             try {
                 val history = api.history()
-                val memories = runCatching { api.memories() }.getOrDefault(emptyList())
-                val commitments = runCatching { api.commitments() }.getOrDefault(emptyList())
-                val drafts = runCatching { api.drafts() }.getOrDefault(emptyList())
                 val status = runCatching { api.status() }.getOrNull()
-                val discovery = runCatching { api.discovery() }.getOrNull()
-                val evaluation = runCatching { api.evaluation() }.getOrNull()
+                val drafts = runCatching { api.drafts() }.getOrElse { _state.value.drafts }
+                val commitments = runCatching { api.commitments() }.getOrElse { _state.value.commitments }
+                val memories = runCatching { api.memories() }.getOrElse { _state.value.memories }
                 _state.value = _state.value.copy(
                     busy = false,
                     messages = history,
-                    memories = memories,
-                    commitments = commitments,
-                    drafts = drafts,
                     status = status,
-                    discovery = discovery,
-                    evaluation = evaluation,
+                    drafts = drafts,
+                    commitments = commitments,
+                    memories = memories,
                 )
             } catch (error: Exception) {
                 _state.value = _state.value.copy(busy = false, message = error.message ?: "刷新失败")
@@ -145,13 +143,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String, onFailed: ((String) -> Unit)? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _state.value.chatting) return
+        val optimistic = ChatMessage("user", trimmed, System.currentTimeMillis())
         viewModelScope.launch {
             _state.value = _state.value.copy(
                 chatting = true,
-                messages = _state.value.messages + ChatMessage("user", trimmed, System.currentTimeMillis()),
+                messages = _state.value.messages + optimistic,
             )
             try {
                 api.chat(trimmed)
@@ -159,8 +158,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     chatting = false,
+                    messages = _state.value.messages.filterNot { it === optimistic },
                     message = error.message ?: "发送失败",
                 )
+                onFailed?.invoke(trimmed)
             }
         }
     }
@@ -202,7 +203,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val actionName = execute.optString("action")
                     val payload = execute.optJSONObject("payload")?.toString() ?: "{}"
                     val done = CompanionAccessibilityService.isConnected() &&
-                        CompanionAccessibilityService.execute(actionName, payload)
+                        withContext(Dispatchers.IO) {
+                            CompanionAccessibilityService.execute(actionName, payload)
+                        }
                     when {
                         !CompanionAccessibilityService.isConnected() -> "请先在状态页开启无障碍权限"
                         done -> "已执行：$actionName"
@@ -260,6 +263,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startService() {
         CompanionService.start(getApplication())
         _state.value = _state.value.copy(message = "已请求启动前台服务")
+    }
+
+    fun reconnect() {
+        CompanionService.reconnect(getApplication())
+        _state.value = _state.value.copy(message = "正在重新连接…")
     }
 
     fun stopService() {

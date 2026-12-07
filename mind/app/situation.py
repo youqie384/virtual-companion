@@ -171,7 +171,21 @@ class SituationEngine:
                               (keep_id, account_id, merge_id))
         await self.db.execute("DELETE FROM policies WHERE situation_id=? AND account_id=?",
                               (merge_id, account_id))
+        await self.db.execute("DELETE FROM budget_ledger WHERE situation_id=? AND account_id=?",
+                              (merge_id, account_id))
         await self.db.execute("DELETE FROM situations WHERE id=? AND account_id=?", (merge_id, account_id))
+
+    async def delete(self, account_id: str, situation_id: str) -> bool:
+        if situation_id == "sit_default":
+            return False
+        row = await self.db.fetchone(
+            "SELECT id FROM situations WHERE id=? AND account_id=?", (situation_id, account_id)
+        )
+        if not row:
+            return False
+        await self.ensure_default(account_id, "")
+        await self.merge(account_id, "sit_default", situation_id)
+        return True
 
     async def rename(self, account_id: str, situation_id: str, label: str) -> None:
         await self.db.execute(

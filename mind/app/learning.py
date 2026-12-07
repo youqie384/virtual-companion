@@ -8,6 +8,7 @@ from .ids import now_ms, ulid
 
 REWARD = {0: -0.2, 1: 0.5, 2: 1.0, 3: -0.6, 4: -1.0}
 ALPHA = 0.1
+MAX_SIGNAL_WEIGHT = 0.2
 MAX_DISCOVERED_TOTAL = 0.4
 
 
@@ -89,7 +90,7 @@ class Learning:
         if not row or row["status"] != "active":
             return
         old = row["weight"]
-        new = max(0.0, min(1.0, old + ALPHA * (reward - old)))
+        new = max(0.0, min(MAX_SIGNAL_WEIGHT, old + ALPHA * (reward - old)))
         neg_streak = 0 if reward >= 0 else row["neg_streak"] + 1
         status = row["status"]
         if neg_streak >= 5:
